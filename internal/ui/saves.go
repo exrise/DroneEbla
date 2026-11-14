@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,14 @@ import (
 const (
 	autosaveSlots    = 3
 	autosaveEveryMin = 360.0 // игровых минут между автосохранениями
+	exitSaveName     = "autosave_exit.sav"
+)
+
+// Названия режимов в описании сохранения.
+const (
+	modeNameSolo    = "Одиночная"
+	modeNameSandbox = "Песочница"
+	modeNameNet     = "Сеть"
 )
 
 type saveMeta struct {
@@ -29,6 +38,7 @@ type saveMeta struct {
 	Time    float64 `json:"time"`
 	Saved   string  `json:"saved"`
 	Auto    bool    `json:"auto,omitempty"`
+	Exit    bool    `json:"exit,omitempty"`    // сохранено при выходе из партии
 	Version string  `json:"version,omitempty"` // версия игры, сделавшей сохранение
 }
 
@@ -37,11 +47,11 @@ func metaPath(sav string) string { return strings.TrimSuffix(sav, ".sav") + ".me
 func (g *Game) modeName(v *sim.View) string {
 	switch {
 	case v.Solo:
-		return "Одиночная"
+		return modeNameSolo
 	case v.Sandbox:
-		return "Песочница"
+		return modeNameSandbox
 	}
-	return "Сеть"
+	return modeNameNet
 }
 
 func writeMeta(sav string, m saveMeta) {
@@ -83,7 +93,10 @@ func saveLabel(sav string) string {
 		return name
 	}
 	prefix := ""
-	if m.Auto {
+	switch {
+	case m.Exit:
+		prefix = "При выходе · "
+	case m.Auto:
 		prefix = "Автосохранение · "
 	}
 	side := ""
@@ -95,8 +108,11 @@ func saveLabel(sav string) string {
 
 // autosaveTick вызывается каждый кадр в игре: хост раз в 6 игровых часов пишет сохранение по кругу в 3 слота.
 func (g *Game) autosaveTick() {
+	if p := g.autoErr.Swap(nil); p != nil {
+		g.toast("Автосохранение не удалось: " + *p)
+	}
 	v := g.view
-	if v == nil || g.sess == nil || !g.sess.IsHost() || v.Placement || v.Winner >= 0 || g.autoBusy {
+	if v == nil || g.sess == nil || !g.sess.IsHost() || v.Placement || v.Winner >= 0 || g.autoBusy.Load() {
 		return
 	}
 	if g.autoNext == 0 || v.Time < g.autoNext-autosaveEveryMin*2 {
@@ -113,14 +129,80 @@ func (g *Game) autosaveTick() {
 	path := filepath.Join(g.saveDir, fmt.Sprintf("autosave_%d.sav", slot))
 	meta := saveMeta{Mode: g.modeName(v), Side: v.Side, Time: v.Time, Saved: time.Now().Format("02.01 15:04"), Auto: true}
 	sess := g.sess
-	g.autoBusy = true
+	g.autoBusy.Store(true)
 	go func() {
-		defer func() { g.autoBusy = false }()
-		defer crash.Guard("автосохранение")
-		if err := sess.Save(path); err == nil {
-			writeMeta(path, meta)
+		defer g.autoBusy.Store(false)
+		defer crash.Guard("автосохранение", func(r any) {
+			msg := fmt.Sprint("внутренняя ошибка: ", r)
+			g.autoErr.Store(&msg)
+		})
+		if err := sess.Save(path); err != nil {
+			msg := err.Error()
+			g.autoErr.Store(&msg)
+			return
 		}
+		writeMeta(path, meta)
 	}()
+}
+
+// saveOnExit сохраняет партию хоста в autosave_exit.sav при выходе из партии или закрытии окна.
+// Пустая строка — успех или сохранять нечего (не хост, партия не началась или окончена); иначе текст ошибки.
+func (g *Game) saveOnExit() string {
+	v := g.view
+	if g.sess == nil || !g.sess.IsHost() || v == nil || v.Winner >= 0 {
+		return ""
+	}
+	if err := os.MkdirAll(g.saveDir, 0o755); err != nil {
+		return err.Error()
+	}
+	p := filepath.Join(g.saveDir, exitSaveName)
+	if err := g.sess.Save(p); err != nil {
+		return err.Error()
+	}
+	writeMeta(p, saveMeta{Mode: g.modeName(v), Side: v.Side, Time: v.Time, Saved: time.Now().Format("02.01 15:04"), Auto: true, Exit: true})
+	return ""
+}
+
+// quit завершает игру: хост в партии сохраняется, сеть закрывается, настройки дописываются на диск.
+func (g *Game) quit() {
+	if g.sess != nil {
+		if g.scene == sceneGame {
+			if e := g.saveOnExit(); e != "" {
+				log.Printf("Не удалось сохранить партию при выходе: %s", e)
+			}
+		}
+		g.sess.Close()
+		g.sess = nil
+	}
+	g.Shutdown()
+}
+
+// refreshContinue раз в секунду проверяет папку сохранений: новейшее нужно кнопке «Продолжить».
+func (g *Game) refreshContinue() {
+	if g.contInit && g.ui.in.tick-g.contTick < 60 {
+		return
+	}
+	g.contInit, g.contTick = true, g.ui.in.tick
+	g.contSave, g.contLabel = "", ""
+	if files := g.listSaves(); len(files) > 0 {
+		g.contSave, g.contLabel = files[0], saveLabel(files[0])
+	}
+}
+
+// continueGame загружает новейшее сохранение в том режиме, в котором оно сделано.
+func (g *Game) continueGame() {
+	path := g.contSave
+	g.menuErr = ""
+	meta, ok := readMeta(path)
+	if ok && meta.Side >= 0 && meta.Side < 2 {
+		g.menuSide = meta.Side
+	}
+	if ok && meta.Mode == modeNameNet {
+		g.loadSave(path, false)
+		return
+	}
+	// Одиночная игра и песочница: режим берётся из самой партии; без описания сохранения — так же.
+	g.loadSave(path, true)
 }
 
 // deleteSave удаляет сохранение и его описание.

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -92,7 +93,7 @@ type Game struct {
 	renderScale    float64 // физических пикселей на логическую единицу интерфейса
 	perf           perfStats
 	menuOpen       bool // окно меню в партии
-	menuPage       int  // 0 — меню, 1 — настройки
+	menuPage       int  // 0 — меню, 1 — настройки, 2 — подтверждение выхода
 	techOpen       bool // открыто окно исследований
 	scroll         map[string]float64
 	sel            Selection
@@ -128,7 +129,13 @@ type Game struct {
 	cycleSeen    map[string]map[uint32]bool
 	autoNext     float64 // игровое время следующего автосохранения (0 — не задано)
 	autoN        int
-	autoBusy     bool
+	autoBusy     atomic.Bool            // фоновое автосохранение ещё пишется
+	autoErr      atomic.Pointer[string] // ошибка автосохранения, ещё не показанная игроку
+	quitReq      bool                   // игрок нажал «Выход»: завершить игру в ближайшем Update
+	contSave     string                 // новейшее сохранение для кнопки «Продолжить» (пусто — нет)
+	contLabel    string                 // его подпись
+	contTick     int                    // тик последней проверки папки сохранений
+	contInit     bool
 	delArm       string          // сохранение, у которого нажато «Удалить» (ждёт подтверждения)
 	multi        map[uint32]bool // групповое выделение юнитов (два и больше)
 	rect         *selRect        // рамка выделения, пока зажата кнопка
@@ -224,6 +231,10 @@ func (g *Game) Update() error {
 }
 
 func (g *Game) update() error {
+	if g.quitReq || ebiten.IsWindowBeingClosed() {
+		g.quit()
+		return ebiten.Termination
+	}
 	g.flushSettings(false)
 	t0 := time.Now()
 	defer func() { g.perf.updMs = ema(g.perf.updMs, float64(time.Since(t0).Microseconds())/1000) }()
@@ -356,7 +367,7 @@ func (g *Game) menuFrame(title string) (int, int) {
 	cx := u.W / 2
 	g.drawLogo(float64(cx), 34)
 	drawText(u.screen, "Война на истощение: экономика, дроны и ПВО", float64(cx), 104, 17, colDim, 1)
-	ph := map[int]int{sceneMenu: 580, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 470, sceneLoad: 640, sceneLobby: 520, sceneSettings: 600}[g.scene]
+	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 470, sceneLoad: 640, sceneLobby: 520, sceneSettings: 600}[g.scene]
 	if ph == 0 || ph > u.H-150-24 {
 		ph = u.H - 150 - 24
 	}
@@ -400,6 +411,14 @@ func (g *Game) drawMenu() {
 	u := &g.ui
 	cx, y := g.menuFrame("Главное меню")
 	bw := menuW - 160
+	g.refreshContinue()
+	if g.contSave != "" {
+		if u.Button(cx-bw/2, y, bw, 42, "Продолжить") {
+			g.continueGame()
+		}
+		u.Tooltip(cx-bw/2, y, bw, 42, g.contLabel)
+		y += 50
+	}
 	items := []struct {
 		label string
 		scene int
@@ -421,10 +440,14 @@ func (g *Game) drawMenu() {
 		y += 50
 	}
 	if u.Button(cx-bw/2, y, bw, 42, "Выход") {
-		g.Shutdown()
-		os.Exit(0)
+		g.quitReq = true
 	}
-	y += 58
+	y += 52
+	if g.menuErr != "" {
+		y = int(g.centerText(g.menuErr, cx, float64(y), menuW, 15, colBad)) + 4
+	} else {
+		y += 6
+	}
 	fy := float64(y)
 	fy = g.centerText("Сетевая игра до 6 игроков (до 3 за сторону) через Radmin VPN: хост создаёт игру, остальные видят его лобби в списке (при необходимости можно ввести IP из Radmin, 26.x.x.x) и выбирают сторону.", cx, fy, menuW, 13, colDim)
 	if fy > float64(u.H-90) {
@@ -593,15 +616,21 @@ func (g *Game) startSolo(w *sim.World, human int) {
 	g.startGame(h)
 }
 
+// listSaves — файлы сохранений, новейшие первыми (время файла читается один раз на файл).
 func (g *Game) listSaves() []string {
 	files, _ := filepath.Glob(filepath.Join(g.saveDir, "*.sav"))
-	sort.Slice(files, func(a, b int) bool {
-		ia, _ := os.Stat(files[a])
-		ib, _ := os.Stat(files[b])
-		if ia == nil || ib == nil {
-			return files[a] > files[b]
+	mod := make(map[string]time.Time, len(files))
+	for _, f := range files {
+		if st, err := os.Stat(f); err == nil {
+			mod[f] = st.ModTime()
 		}
-		return ia.ModTime().After(ib.ModTime())
+	}
+	sort.Slice(files, func(a, b int) bool {
+		ma, mb := mod[files[a]], mod[files[b]]
+		if !ma.Equal(mb) {
+			return ma.After(mb)
+		}
+		return files[a] > files[b]
 	})
 	return files
 }

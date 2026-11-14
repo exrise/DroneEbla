@@ -68,6 +68,8 @@ func main() {
 	ebiten.SetWindowSize(st.WinW, st.WinH)
 	ebiten.SetFullscreen(st.Fullscreen)
 	ebiten.SetWindowSizeLimits(1280, 720, -1, -1)
+	// Закрытие окна обрабатывает сама игра: хост перед выходом сохраняет партию (ui.Game.quit).
+	ebiten.SetWindowClosingHandled(true)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetTPS(60)
 	// Страховка: куча Go не должна раздуваться мусором до гигабайт.

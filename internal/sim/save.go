@@ -4,17 +4,52 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/gob"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/fsutil"
+	"github.com/exrise/droneebla/internal/version"
 	"github.com/exrise/droneebla/internal/world"
+)
+
+// Формат файла сохранения: строка-магия, строка JSON с заголовком (SaveHeader), затем gzip(gob(World)).
+// Файлы старого формата (формат 1) начинаются сразу с gzip (байты 1f 8b) и читаются как раньше.
+const (
+	saveMagic = "ATTRSAV1\n"
+	// SaveFormat — текущий формат файла; при несовместимой смене формата число растёт, и старая игра
+	// отказывается читать новый файл понятной ошибкой.
+	SaveFormat = 2
+	// maxHeaderLen — предел строки заголовка: дальше уже не заголовок, а мусор.
+	maxHeaderLen = 4096
+)
+
+// SaveHeader — заголовок файла сохранения.
+type SaveHeader struct {
+	Version string `json:"version"` // версия игры, сделавшей сохранение
+	Format  int    `json:"format"`
+	MapW    int    `json:"map_w"`
+	MapH    int    `json:"map_h"`
+}
+
+var (
+	errNotSave = errors.New("файл не похож на сохранение Attrition или повреждён")
+	errCorrupt = errors.New("сохранение повреждено или сделано несовместимой версией игры")
 )
 
 // Save записывает партию в файл.
 func (w *World) Save(path string) error {
 	var buf bytes.Buffer
+	hdr, err := json.Marshal(SaveHeader{Version: version.Version, Format: SaveFormat, MapW: w.m.W, MapH: w.m.H})
+	if err != nil {
+		return err
+	}
+	buf.WriteString(saveMagic)
+	buf.Write(hdr)
+	buf.WriteByte('\n')
 	zw := gzip.NewWriter(&buf)
 	if err := gob.NewEncoder(zw).Encode(w); err != nil {
 		return err
@@ -26,19 +61,54 @@ func (w *World) Save(path string) error {
 	return fsutil.WriteFileAtomic(path, buf.Bytes(), 0o644)
 }
 
+// splitSave отделяет заголовок от сжатого тела. Для старого формата заголовка нет (nil).
+func splitSave(b []byte) (hdr *SaveHeader, body []byte, err error) {
+	if !bytes.HasPrefix(b, []byte(saveMagic)) {
+		return nil, b, nil
+	}
+	rest := b[len(saveMagic):]
+	i := bytes.IndexByte(rest, '\n')
+	if i < 0 || i > maxHeaderLen {
+		return nil, nil, errNotSave
+	}
+	var h SaveHeader
+	if json.Unmarshal(rest[:i], &h) != nil {
+		return nil, nil, errNotSave
+	}
+	return &h, rest[i+1:], nil
+}
+
 // Load читает партию из файла.
 func Load(path string, cat *data.Catalog, m *world.MapData) (*World, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	zr, err := gzip.NewReader(bytes.NewReader(b))
+	hdr, body, err := splitSave(b)
 	if err != nil {
 		return nil, err
 	}
+	if hdr != nil {
+		if hdr.Format > SaveFormat {
+			who := "более новой версией игры"
+			if hdr.Version != "" {
+				who += " (" + hdr.Version + ")"
+			}
+			return nil, fmt.Errorf("сохранение сделано %s: обновите игру", who)
+		}
+		if hdr.MapW != m.W || hdr.MapH != m.H {
+			return nil, fmt.Errorf("сохранение сделано на другой карте (старая версия игры)")
+		}
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		log.Printf("загрузка сохранения %s: %v", path, err)
+		return nil, errNotSave
+	}
 	var w World
 	if err := gob.NewDecoder(zr).Decode(&w); err != nil {
-		return nil, err
+		log.Printf("загрузка сохранения %s: %v", path, err)
+		return nil, errCorrupt
 	}
 	if len(w.Owner) != len(m.Initial) {
 		return nil, fmt.Errorf("сохранение сделано на другой карте (старая версия игры)")

@@ -73,6 +73,10 @@ func (g *Game) autoShotStep(screen *ebiten.Image) {
 		g.autoLobby(screen)
 		return
 	}
+	if os.Getenv("DRONEEBLA_EXIT") != "" {
+		g.autoExit(screen)
+		return
+	}
 	switch a.step {
 	case 0:
 		g.save(screen, "00_menu")
@@ -267,6 +271,23 @@ func (g *Game) autoSolo(screen *ebiten.Image) {
 	case 21:
 		g.save(screen, "s8_tech_ua")
 		os.Exit(0)
+	}
+	a.step++
+}
+
+// autoExit — сценарий выхода (DRONEEBLA_EXIT=1): главное меню с «Продолжить», подтверждение выхода из партии,
+// затем закрытие игры тем же путём, что и крестик окна (хост должен оставить autosave_exit.sav).
+func (g *Game) autoExit(screen *ebiten.Image) {
+	a := g.auto
+	switch a.step {
+	case 0:
+		g.save(screen, "e0_menu")
+		g.startGame(netplay.NewSolo(sim.New(g.cat, g.m, true), 0))
+	case 6:
+		g.menuOpen, g.menuPage = true, 2
+	case 9:
+		g.save(screen, "e1_exit_confirm")
+		g.quitReq = true
 	}
 	a.step++
 }

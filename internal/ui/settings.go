@@ -489,8 +489,11 @@ func (g *Game) drawGameMenu() {
 	fillRect(u.screen, 0, 0, float64(u.W), float64(u.H), color.RGBA{0, 0, 0, 120})
 	host := g.sess != nil && g.sess.IsHost()
 	pw, ph := 640, 330
-	if g.menuPage == 1 {
+	switch g.menuPage {
+	case 1:
 		ph = 560
+	case 2:
+		ph = 380
 	}
 	ph = min(ph, u.H-24)
 	px, py := (u.W-pw)/2, (u.H-ph)/2
@@ -498,8 +501,11 @@ func (g *Game) drawGameMenu() {
 	u.blockUI(px, py, pw, ph)
 	cx := u.W / 2
 	title := "Меню"
-	if g.menuPage == 1 {
+	switch g.menuPage {
+	case 1:
 		title = "Настройки"
+	case 2:
+		title = "Выйти из партии?"
 	}
 	drawBold(u.screen, title, float64(cx), float64(py+22), 22, colText, 1)
 	y := py + 70
@@ -511,6 +517,10 @@ func (g *Game) drawGameMenu() {
 		return
 	}
 	const bw = 300
+	if g.menuPage == 2 {
+		g.drawExitConfirm(cx, y, bw, host)
+		return
+	}
 	if u.Button(cx-bw/2, y, bw, 42, "Продолжить (Esc)") {
 		g.menuOpen = false
 	}
@@ -526,6 +536,48 @@ func (g *Game) drawGameMenu() {
 		y += 50
 	}
 	if u.Button(cx-bw/2, y, bw, 42, "Выйти в главное меню") {
+		if v := g.view; v != nil && v.Winner >= 0 {
+			g.leaveGame() // партия окончена: сохранять и спрашивать нечего
+		} else {
+			g.menuPage = 2
+		}
+	}
+}
+
+// drawExitConfirm — подтверждение выхода из партии: хост может сохранить её, чтобы продолжить позже.
+func (g *Game) drawExitConfirm(cx, y, bw int, host bool) {
+	u := &g.ui
+	if !host {
+		y = int(g.centerText("Вы выйдете из партии. Вернуться можно, пока хост продолжает игру.", cx, float64(y), 560, 15, colText)) + 12
+		if u.Button(cx-bw/2, y, bw, 42, "Выйти") {
+			g.leaveGame()
+		}
+		y += 50
+		if u.Button(cx-bw/2, y, bw, 42, "Отмена") {
+			g.menuPage = 0
+		}
+		return
+	}
+	text := "Сохранить партию, чтобы продолжить позже? Кнопка «Продолжить» в главном меню загрузит её."
+	if g.sess != nil && g.sess.Lobby() != nil {
+		text += " Вы хост сетевой игры: остальные игроки будут отключены."
+	}
+	y = int(g.centerText(text, cx, float64(y), 560, 15, colText)) + 12
+	if u.Button(cx-bw/2, y, bw, 42, "Сохранить и выйти") {
+		if e := g.saveOnExit(); e != "" {
+			g.toast("Не удалось сохранить партию: " + e)
+		} else {
+			g.leaveGame()
+		}
+		return
+	}
+	y += 50
+	if u.Button(cx-bw/2, y, bw, 42, "Выйти без сохранения") {
 		g.leaveGame()
+		return
+	}
+	y += 50
+	if u.Button(cx-bw/2, y, bw, 42, "Отмена") {
+		g.menuPage = 0
 	}
 }
