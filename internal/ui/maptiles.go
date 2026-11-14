@@ -10,6 +10,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 	xvector "golang.org/x/image/vector"
 
+	"github.com/exrise/droneebla/internal/crash"
 	"github.com/exrise/droneebla/internal/world"
 )
 
@@ -89,7 +90,10 @@ func newTileSet(m *world.MapData) *tileSet {
 	n := runtime.NumCPU() - 1
 	n = max(1, min(3, n))
 	for i := 0; i < n; i++ {
-		go t.worker()
+		go func() {
+			defer crash.Guard("плитки карты")
+			t.worker()
+		}()
 	}
 	// Обзорный уровень готовим заранее.
 	for ty := 0; ty < t.tilesY(0); ty++ {

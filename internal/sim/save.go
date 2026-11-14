@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/exrise/droneebla/internal/data"
+	"github.com/exrise/droneebla/internal/fsutil"
 	"github.com/exrise/droneebla/internal/world"
 )
 
@@ -22,15 +23,7 @@ func (w *World) Save(path string) error {
 		return err
 	}
 	// Пишем во временный файл и переименовываем: сбой посреди записи не портит прежнее сохранение.
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return fsutil.WriteFileAtomic(path, buf.Bytes(), 0o644)
 }
 
 // Load читает партию из файла.

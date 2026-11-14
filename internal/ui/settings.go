@@ -7,9 +7,12 @@ import (
 	"math"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
+
+	"github.com/exrise/droneebla/internal/fsutil"
 )
 
 // Settings — настройки экрана; лежат в settings.json рядом с игрой.
@@ -24,6 +27,8 @@ type Settings struct {
 	// Голосовые дебаг-комментарии (F8): адрес сервера whisper.cpp на машине хоста и предел длины записи, секунд.
 	WhisperURL  string `json:"whisper_url"`
 	VoiceMaxSec int    `json:"voice_max_sec"`
+	// Сколько новейших журналов партий и папок голосовых заметок хранить в logs; 0 — не чистить.
+	KeepLogs int `json:"keep_logs"`
 }
 
 const (
@@ -45,7 +50,7 @@ var winPresets = [][2]int{{1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {
 // DefaultSettings — настройки по умолчанию.
 func DefaultSettings() Settings {
 	return Settings{WinW: 1600, WinH: 900, Scale: 0, Glass: true, GlassOpacity: 0.5,
-		WhisperURL: "http://127.0.0.1:8080", VoiceMaxSec: 40}
+		WhisperURL: "http://127.0.0.1:8080", VoiceMaxSec: 40, KeepLogs: 30}
 }
 
 // LoadSettings читает settings.json; при отсутствии или ошибке возвращает значения по умолчанию.
@@ -92,6 +97,9 @@ func (s *Settings) normalize() {
 	}
 	if s.VoiceMaxSec <= 0 || s.VoiceMaxSec > 45 {
 		s.VoiceMaxSec = d.VoiceMaxSec
+	}
+	if s.KeepLogs < 0 || s.KeepLogs > 100000 {
+		s.KeepLogs = d.KeepLogs
 	}
 }
 
@@ -182,16 +190,33 @@ func (g *Game) SetSettings(s Settings, path string) {
 	g.winSeen = [2]int{s.WinW, s.WinH}
 }
 
-func (g *Game) saveSettings() {
-	if g.setPath == "" {
+// settingsWriteEvery — как часто самое большее пишется settings.json (ползунок меняет значение каждый кадр).
+const settingsWriteEvery = 500 * time.Millisecond
+
+// saveSettings помечает настройки изменёнными; на диск они уходят из flushSettings.
+func (g *Game) saveSettings() { g.setDirty = true }
+
+// flushSettings пишет settings.json, если были изменения: не чаще settingsWriteEvery, а при force — сразу
+// (выход из игры). Запись атомарная: сбой посреди записи не портит прежний файл.
+func (g *Game) flushSettings(force bool) {
+	if !g.setDirty || g.setPath == "" {
 		return
 	}
+	if !force && time.Since(g.setWrote) < settingsWriteEvery {
+		return
+	}
+	g.setWrote = time.Now()
 	b, err := json.MarshalIndent(g.set, "", "  ")
 	if err != nil {
 		return
 	}
-	os.WriteFile(g.setPath, b, 0o644)
+	if fsutil.WriteFileAtomic(g.setPath, b, 0o644) == nil {
+		g.setDirty = false
+	}
 }
+
+// Shutdown вызывается при выходе из игры: дописывает на диск всё, что ещё не записано.
+func (g *Game) Shutdown() { g.flushSettings(true) }
 
 func (g *Game) setFullscreen(on bool) {
 	g.set.Fullscreen = on

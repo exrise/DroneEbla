@@ -84,8 +84,59 @@ func TestSettingsLoadSave(t *testing.T) {
 	set := Settings{WinW: 1366, WinH: 768, Scale: 1.5, Glass: true, WhisperURL: "http://w:1", VoiceMaxSec: 30}
 	g := &Game{set: set, setPath: p}
 	g.saveSettings()
+	g.flushSettings(true)
 	if got := LoadSettings(p); got != g.set {
 		t.Fatalf("после записи прочиталось %+v, а записано %+v", got, g.set)
+	}
+}
+
+// Запись настроек откладывается и ограничена по частоте; при выходе дописывается сразу и атомарно.
+func TestSettingsFlush(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "settings.json")
+	g := &Game{set: DefaultSettings(), setPath: p}
+	g.flushSettings(false)
+	if _, err := os.Stat(p); err == nil {
+		t.Fatal("без изменений файл писать не нужно")
+	}
+	g.set.Scale = 1.25
+	g.saveSettings()
+	if _, err := os.Stat(p); err == nil {
+		t.Fatal("saveSettings сам на диск не пишет")
+	}
+	g.flushSettings(false) // первая запись проходит сразу
+	if LoadSettings(p).Scale != 1.25 {
+		t.Fatal("первая запись не дошла до диска")
+	}
+	g.set.Scale = 1.5
+	g.saveSettings()
+	g.flushSettings(false) // слишком скоро после прошлой записи
+	if LoadSettings(p).Scale != 1.25 {
+		t.Fatal("частая запись не ограничена")
+	}
+	g.Shutdown()
+	if LoadSettings(p).Scale != 1.5 {
+		t.Fatal("при выходе настройки должны дописываться")
+	}
+	if _, err := os.Stat(p + ".tmp"); err == nil {
+		t.Fatal("временный файл остался")
+	}
+}
+
+func TestKeepLogsNormalize(t *testing.T) {
+	s := Settings{WinW: 1600, WinH: 900, KeepLogs: -5}
+	s.normalize()
+	if s.KeepLogs != DefaultSettings().KeepLogs {
+		t.Errorf("недопустимое значение должно сбрасываться, а стало %d", s.KeepLogs)
+	}
+	s = Settings{WinW: 1600, WinH: 900, KeepLogs: 0}
+	s.normalize()
+	if s.KeepLogs != 0 {
+		t.Errorf("0 («не чистить») должен сохраняться, а стало %d", s.KeepLogs)
+	}
+	p := filepath.Join(t.TempDir(), "s.json")
+	os.WriteFile(p, []byte(`{"scale":1}`), 0o644)
+	if got := LoadSettings(p).KeepLogs; got != 30 {
+		t.Errorf("без ключа ожидалось 30, а %d", got)
 	}
 }
 

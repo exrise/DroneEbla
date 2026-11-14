@@ -16,9 +16,11 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 
+	"github.com/exrise/droneebla/internal/crash"
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/netplay"
 	"github.com/exrise/droneebla/internal/sim"
+	"github.com/exrise/droneebla/internal/version"
 	"github.com/exrise/droneebla/internal/world"
 )
 
@@ -79,7 +81,9 @@ type Game struct {
 	menuCheat      bool // галочка «всё открыто» в настройке песочницы
 	set            Settings
 	setPath        string
-	winSeen        [2]int // последний замеченный размер окна и тик, когда он появился
+	setDirty       bool      // настройки изменены и ещё не записаны на диск
+	setWrote       time.Time // когда settings.json писался в последний раз
+	winSeen        [2]int    // последний замеченный размер окна и тик, когда он появился
 	winSeenAt      int
 	effScale       float64 // масштаб интерфейса, который действует сейчас (1 = 100%)
 	capped         bool    // выбранный масштаб урезан: интерфейс не помещается
@@ -146,6 +150,7 @@ type strikePlan struct {
 // New создаёт игру.
 func New(cat *data.Catalog, m *world.MapData, dataDir, saveDir string) *Game {
 	netplay.LogDir = filepath.Join(filepath.Dir(dataDir), "logs")
+	netplay.EmergencyDir = saveDir
 	flat := os.Getenv("DRONEEBLA_FLAT") != "" // отладка: плоский стиль без шейдеров
 	g := &Game{
 		glass: !flat,
@@ -203,12 +208,30 @@ func uiScale(w, h int) float64 {
 	return math.Max(0.85, math.Min(2.5, s))
 }
 
-// Update — сбор ввода.
+// fatal — неисправимая ошибка интерфейса: отчёт, аварийное сохранение партии хоста, окно с сообщением, выход.
+func (g *Game) fatal(where string, r any) {
+	crash.Fatal(where, r, g.emergencySave)
+}
+
+// Update — сбор ввода (паника превращается в отчёт и аварийное сохранение, а не в молчаливое закрытие).
 func (g *Game) Update() error {
+	defer func() {
+		if r := recover(); r != nil {
+			g.fatal("Update", r)
+		}
+	}()
+	return g.update()
+}
+
+func (g *Game) update() error {
+	g.flushSettings(false)
 	t0 := time.Now()
 	defer func() { g.perf.updMs = ema(g.perf.updMs, float64(time.Since(t0).Microseconds())/1000) }()
 	in := &g.ui.in
 	in.tick++
+	if crash.TestPanic && in.tick == 120 {
+		panic("намеренный сбой (DRONEEBLA_CRASHTEST)")
+	}
 	cx, cy := ebiten.CursorPosition() // в физических пикселях кадра
 	in.mx, in.my = int(float64(cx)/rs), int(float64(cy)/rs)
 	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
@@ -244,8 +267,17 @@ func (g *Game) resetInput() {
 	in.chars, in.backspace = in.chars[:0], 0
 }
 
-// Draw — отрисовка и обработка интерфейса (непосредственный режим).
+// Draw — отрисовка и обработка интерфейса (непосредственный режим); паника обрабатывается, как в Update.
 func (g *Game) Draw(screen *ebiten.Image) {
+	defer func() {
+		if r := recover(); r != nil {
+			g.fatal("Draw", r)
+		}
+	}()
+	g.draw(screen)
+}
+
+func (g *Game) draw(screen *ebiten.Image) {
 	callStats = struct{ rect, stroke, line, circle, disc, text, glyphs, tri int }{}
 	auditCont = image.Rectangle{}
 	t0 := time.Now()
@@ -334,6 +366,7 @@ func (g *Game) menuFrame(title string) (int, int) {
 	}
 	u.Panel(cx-pw/2, 144, pw, ph)
 	drawBold(u.screen, title, float64(cx), 164, 22, colText, 1)
+	drawText(u.screen, "версия "+version.Version, float64(u.W-14), float64(u.H-24), 12, colDim, 2)
 	return cx, 214
 }
 
@@ -388,6 +421,7 @@ func (g *Game) drawMenu() {
 		y += 50
 	}
 	if u.Button(cx-bw/2, y, bw, 42, "Выход") {
+		g.Shutdown()
 		os.Exit(0)
 	}
 	y += 58

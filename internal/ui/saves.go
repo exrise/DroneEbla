@@ -8,8 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/exrise/droneebla/internal/crash"
 	"github.com/exrise/droneebla/internal/data"
+	"github.com/exrise/droneebla/internal/fsutil"
 	"github.com/exrise/droneebla/internal/sim"
+	"github.com/exrise/droneebla/internal/version"
 )
 
 // Автосохранение хоста и описание сохранений: рядом с каждым .sav лежит .meta.json
@@ -21,11 +24,12 @@ const (
 )
 
 type saveMeta struct {
-	Mode  string  `json:"mode"`
-	Side  int     `json:"side"`
-	Time  float64 `json:"time"`
-	Saved string  `json:"saved"`
-	Auto  bool    `json:"auto,omitempty"`
+	Mode    string  `json:"mode"`
+	Side    int     `json:"side"`
+	Time    float64 `json:"time"`
+	Saved   string  `json:"saved"`
+	Auto    bool    `json:"auto,omitempty"`
+	Version string  `json:"version,omitempty"` // версия игры, сделавшей сохранение
 }
 
 func metaPath(sav string) string { return strings.TrimSuffix(sav, ".sav") + ".meta.json" }
@@ -41,9 +45,25 @@ func (g *Game) modeName(v *sim.View) string {
 }
 
 func writeMeta(sav string, m saveMeta) {
+	m.Version = version.Version
 	if b, err := json.Marshal(m); err == nil {
-		os.WriteFile(metaPath(sav), b, 0o644)
+		fsutil.WriteFileAtomic(metaPath(sav), b, 0o644)
 	}
+}
+
+// emergencySave — аварийное сохранение партии хоста перед закрытием игры из-за ошибки.
+// Возвращает описание для окна с сообщением (пусто — сохранять нечего или не вышло).
+func (g *Game) emergencySave() string {
+	if g.sess == nil || !g.sess.IsHost() || g.view == nil {
+		return ""
+	}
+	os.MkdirAll(g.saveDir, 0o755)
+	p := filepath.Join(g.saveDir, "crash_"+time.Now().Format("2006-01-02_15-04-05")+".sav")
+	if g.sess.Save(p) != nil {
+		return ""
+	}
+	writeMeta(p, saveMeta{Mode: g.modeName(g.view), Side: g.view.Side, Time: g.view.Time, Saved: time.Now().Format("02.01 15:04")})
+	return "Партия сохранена: " + p
 }
 
 func readMeta(sav string) (saveMeta, bool) {
@@ -95,10 +115,11 @@ func (g *Game) autosaveTick() {
 	sess := g.sess
 	g.autoBusy = true
 	go func() {
+		defer func() { g.autoBusy = false }()
+		defer crash.Guard("автосохранение")
 		if err := sess.Save(path); err == nil {
 			writeMeta(path, meta)
 		}
-		g.autoBusy = false
 	}()
 }
 

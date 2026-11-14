@@ -2,12 +2,14 @@ package netplay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"time"
 
+	"github.com/exrise/droneebla/internal/crash"
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/stt"
 )
@@ -158,6 +160,7 @@ func (cl *Client) SendNote(n Note) {
 	cl.mu.Unlock()
 	id := noteCounter.Add(1)
 	go func() {
+		defer crash.Guard("netplay.client.note")
 		for _, c := range chunkNote(id, n) {
 			if err := k.send(&Msg{Voice: c}); err != nil {
 				cl.mu.Lock()
@@ -228,27 +231,41 @@ func (h *Host) reply(from int, text string) {
 	}
 }
 
-// processNote сохраняет заметку: файлы, срез состояния, сейв — сразу; распознавание речи — в фоне.
-func (h *Host) processNote(from, side int, n Note) {
-	name, key := who(from)
+// noteSnapshot под блокировкой хоста делает срез состояния и сейв для заметки. dir пуст — журналы отключены.
+// Паника внутри не оставляет блокировку захваченной и превращается в ошибку mkErr.
+func (h *Host) noteSnapshot(key string) (dir, base string, hostTime float64, saveErr, mkErr error) {
 	h.mu.Lock()
-	dir := h.notesDir()
+	defer h.mu.Unlock()
+	defer crash.Guard("заметка: срез состояния", func(any) {
+		mkErr = errors.New("внутренняя ошибка при сохранении среза")
+	})
+	dir = h.notesDir()
 	if dir == "" {
-		h.mu.Unlock()
-		h.reply(from, "Комментарий не сохранён: журналы партий отключены")
 		return
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		h.mu.Unlock()
-		h.reply(from, "Комментарий не сохранён: "+err.Error())
+	if mkErr = os.MkdirAll(dir, 0o755); mkErr != nil {
 		return
 	}
 	h.noteN++
-	base := fmt.Sprintf("%03d_%s", h.noteN, key)
+	base = fmt.Sprintf("%03d_%s", h.noteN, key)
 	h.w.ForceSnapshot()
-	saveErr := h.w.Save(filepath.Join(dir, base+".sav"))
-	hostTime := h.w.Time
-	h.mu.Unlock()
+	saveErr = h.w.Save(filepath.Join(dir, base+".sav"))
+	hostTime = h.w.Time
+	return
+}
+
+// processNote сохраняет заметку: файлы, срез состояния, сейв — сразу; распознавание речи — в фоне.
+func (h *Host) processNote(from, side int, n Note) {
+	name, key := who(from)
+	dir, base, hostTime, saveErr, mkErr := h.noteSnapshot(key)
+	if dir == "" {
+		h.reply(from, "Комментарий не сохранён: журналы партий отключены")
+		return
+	}
+	if mkErr != nil {
+		h.reply(from, "Комментарий не сохранён: "+mkErr.Error())
+		return
+	}
 
 	files := []string{}
 	if len(n.WAV) > 0 {
@@ -265,6 +282,7 @@ func (h *Host) processNote(from, side int, n Note) {
 		files = append(files, base+".sav")
 	}
 	go func() {
+		defer crash.Guard("netplay.note")
 		text := "(речь не записана)"
 		if len(n.WAV) > 44 {
 			if WhisperURL == "" {

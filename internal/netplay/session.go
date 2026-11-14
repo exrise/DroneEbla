@@ -20,8 +20,10 @@ import (
 	"time"
 
 	"github.com/exrise/droneebla/internal/ai"
+	"github.com/exrise/droneebla/internal/crash"
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/sim"
+	"github.com/exrise/droneebla/internal/version"
 	"github.com/exrise/droneebla/internal/world"
 )
 
@@ -200,6 +202,9 @@ type Host struct {
 	bots     [2]*ai.AI // боты за стороны в сетевой игре (добавляет хост в лобби)
 	noteDir  string    // папка голосовых комментариев партии
 	noteN    int
+	crashed  string // непусто, если симуляция упала: партия остановлена, это текст для игроков
+
+	tickHook func() // только для тестов: вызывается в начале каждого шага цикла хоста
 }
 
 // player — подключённый клиент.
@@ -216,6 +221,12 @@ type player struct {
 
 // LogDir — папка журналов партий; пусто — журнал не ведётся (например, в тестах).
 var LogDir string
+
+// KeepLogs — сколько новейших журналов партий и папок голосовых заметок хранить; 0 — не чистить.
+var KeepLogs = 30
+
+// EmergencyDir — папка аварийных сохранений (crash_<время>.sav) на случай падения симуляции; пусто — не сохранять.
+var EmergencyDir string
 
 // startLog открывает журнал партии: <LogDir>/<время>_<режим>.jsonl.
 func startLog(w *sim.World, mode string, extra map[string]any) {
@@ -234,7 +245,9 @@ func startLog(w *sim.World, mode string, extra map[string]any) {
 		extra = map[string]any{}
 	}
 	extra["protocol"] = Version
+	extra["version"] = version.Version
 	w.SetRecorder(f, mode, extra)
+	PruneLogs(LogDir, KeepLogs)
 }
 
 // NewSandbox — одиночная игра без сети.
@@ -275,6 +288,7 @@ func NewHost(w *sim.World, side int, port int, dataHash string) (*Host, error) {
 }
 
 func (h *Host) accept() {
+	defer crash.Guard("netplay.accept")
 	for {
 		c, err := h.ln.Accept()
 		if err != nil {
@@ -419,26 +433,41 @@ func (h *Host) pick(p *player, side int) string {
 	return ""
 }
 
+// dropPlayer убирает игрока из партии и закрывает его соединение.
+func (h *Host) dropPlayer(p *player, why string) {
+	h.mu.Lock()
+	for i, q := range h.players {
+		if q == p {
+			h.players = append(h.players[:i], h.players[i+1:]...)
+			break
+		}
+	}
+	h.note(fmt.Sprintf("Игрок %d отключился: %s", p.id, why))
+	h.msgs = append(h.msgs, fmt.Sprintf("Игрок %d отключился (%s)", p.id, why))
+	h.mu.Unlock()
+	p.k.c.Close()
+	h.broadcastLobby(-1)
+}
+
+// safeApply выполняет приказ под блокировкой хоста (вызывающий её держит); паника в приказе не роняет игру.
+func (h *Host) safeApply(c sim.Command) (e string) {
+	defer crash.Guard("приказ "+c.Kind, func(any) {
+		e = "Внутренняя ошибка при выполнении приказа (отчёт — файл crash_*.txt рядом с игрой)"
+	})
+	return h.w.Apply(c)
+}
+
 func (h *Host) readPlayer(p *player) {
+	// Сбой в обработке сообщений одного игрока отключает его, а не всю партию.
+	defer crash.Guard("netplay.readPlayer", func(any) { h.dropPlayer(p, "внутренняя ошибка хоста") })
 	for {
 		m, err := p.k.recv()
 		if err != nil {
-			h.mu.Lock()
-			for i, q := range h.players {
-				if q == p {
-					h.players = append(h.players[:i], h.players[i+1:]...)
-					break
-				}
-			}
 			why := "соединение закрыто"
 			if err != io.EOF {
 				why = err.Error()
 			}
-			h.note(fmt.Sprintf("Игрок %d отключился: %s", p.id, why))
-			h.msgs = append(h.msgs, fmt.Sprintf("Игрок %d отключился (%s)", p.id, why))
-			h.mu.Unlock()
-			p.k.c.Close()
-			h.broadcastLobby(-1)
+			h.dropPlayer(p, why)
 			return
 		}
 		if m.Pick != nil {
@@ -466,7 +495,7 @@ func (h *Host) readPlayer(p *player) {
 				e = "Скоростью и паузой управляет хост"
 			default:
 				c.Side, c.Player = p.side, p.id
-				e = h.w.Apply(c)
+				e = h.safeApply(c)
 			}
 			h.mu.Unlock()
 			if e != "" {
@@ -478,6 +507,9 @@ func (h *Host) readPlayer(p *player) {
 
 // running — идёт ли время: партия началась и у каждой стороны есть живой игрок.
 func (h *Host) running() bool {
+	if h.crashed != "" {
+		return false
+	}
 	if h.sandbox {
 		return true
 	}
@@ -490,6 +522,7 @@ type outView struct {
 }
 
 func (h *Host) loop() {
+	defer crash.Guard("netplay.loop")
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
 	last := time.Now()
@@ -504,27 +537,14 @@ func (h *Host) loop() {
 			if dt > 0.5 {
 				dt = 0.5
 			}
-			h.mu.Lock()
-			if h.running() {
-				h.w.Update(dt)
-				if h.ai != nil && (!h.w.Paused() || h.w.Placement) {
-					h.ai.Tick(h.w)
-				}
-				for _, b := range h.bots {
-					if b != nil && (!h.w.Paused() || h.w.Placement) {
-						b.Tick(h.w)
-					}
-				}
+			outs, ok := h.tick(dt, &sendAcc)
+			if !ok {
+				h.broadcastNotice(h.crashText())
+				return
 			}
-			var outs []outView
-			sendAcc += dt
-			if h.started && sendAcc >= 0.2 {
-				sendAcc = 0
-				outs = h.collectViews()
-			}
-			h.mu.Unlock()
 			for _, o := range outs {
 				go func(o outView) {
+					defer crash.Guard("netplay.send")
 					err := o.p.k.send(&Msg{View: o.v})
 					h.mu.Lock()
 					o.p.sending = false
@@ -540,6 +560,86 @@ func (h *Host) loop() {
 				}(o)
 			}
 		}
+	}
+}
+
+// tick — один шаг цикла хоста под блокировкой: симуляция, ИИ, подготовка представлений для клиентов.
+// false — симуляция упала: она остановлена, партия сохранена аварийно, цикл надо прекращать.
+func (h *Host) tick(dt float64, sendAcc *float64) (outs []outView, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			h.simPanic(r)
+			outs, ok = nil, false
+		}
+	}()
+	if h.tickHook != nil {
+		h.tickHook()
+	}
+	if h.running() {
+		h.w.Update(dt)
+		if h.ai != nil && (!h.w.Paused() || h.w.Placement) {
+			h.ai.Tick(h.w)
+		}
+		for _, b := range h.bots {
+			if b != nil && (!h.w.Paused() || h.w.Placement) {
+				b.Tick(h.w)
+			}
+		}
+	}
+	*sendAcc += dt
+	if h.started && *sendAcc >= 0.2 {
+		*sendAcc = 0
+		outs = h.collectViews()
+	}
+	return outs, true
+}
+
+// simPanic вызывается под блокировкой хоста из recover: пишет отчёт, пытается сохранить партию
+// (состояние после сбоя может быть неполным, поэтому сохранение защищено отдельно) и останавливает симуляцию.
+func (h *Host) simPanic(r any) {
+	report := crash.Report("симуляция (netplay.loop)", r)
+	saved := ""
+	if EmergencyDir != "" {
+		func() {
+			defer func() { recover() }()
+			os.MkdirAll(EmergencyDir, 0o755)
+			p := filepath.Join(EmergencyDir, "crash_"+time.Now().Format("2006-01-02_15-04-05")+".sav")
+			if h.w.Save(p) == nil {
+				saved = p
+			}
+		}()
+	}
+	text := "Симуляция остановлена из-за внутренней ошибки. Отчёт: " + report
+	if saved != "" {
+		text += ". Партия сохранена: " + saved
+	}
+	h.crashed = text
+	func() {
+		defer func() { recover() }()
+		h.note(text)
+	}()
+	go crash.Show("Attrition — внутренняя ошибка", text)
+}
+
+// crashText — сообщение об остановке симуляции (пусто, если она не падала).
+func (h *Host) crashText() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.crashed
+}
+
+// broadcastNotice рассылает всем игрокам текстовое сообщение.
+func (h *Host) broadcastNotice(text string) {
+	h.mu.Lock()
+	var ks []*conn
+	for _, p := range h.players {
+		ks = append(ks, p.k)
+	}
+	h.mu.Unlock()
+	for _, k := range ks {
+		k.send(&Msg{Notice: text})
 	}
 }
 
@@ -586,6 +686,9 @@ func (h *Host) collectViews() []outView {
 func (h *Host) View() *sim.View {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.crashed != "" {
+		return h.view // состояние после сбоя не пересобираем: показываем последнее целое представление (или ничего)
+	}
 	if h.view != nil && time.Since(h.viewAt) < 90*time.Millisecond && h.view.Side == h.side {
 		return h.view
 	}
@@ -597,14 +700,15 @@ func (h *Host) View() *sim.View {
 // Send — приказ локального игрока.
 func (h *Host) Send(c sim.Command) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.crashed != "" {
+		return
+	}
 	c.Side = h.side
-	e := h.w.Apply(c)
+	e := h.safeApply(c)
 	h.view = nil
-	h.mu.Unlock()
 	if e != "" {
-		h.mu.Lock()
 		h.msgs = append(h.msgs, e)
-		h.mu.Unlock()
 	}
 }
 
@@ -638,6 +742,9 @@ func (h *Host) Sandbox() bool { return h.sandbox }
 func (h *Host) Status() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.crashed != "" {
+		return h.crashed
+	}
 	if h.network && h.started {
 		for side := 0; side < 2; side++ {
 			if !h.present(side) {
@@ -793,6 +900,9 @@ const (
 )
 
 func (cl *Client) read() {
+	defer crash.Guard("netplay.client.read", func(any) {
+		cl.setStatus("Внутренняя ошибка клиента: связь с хостом прервана")
+	})
 	for {
 		cl.mu.Lock()
 		k := cl.k
@@ -926,6 +1036,7 @@ func (cl *Client) Send(c sim.Command) {
 	k := cl.k
 	cl.mu.Unlock()
 	go func() {
+		defer crash.Guard("netplay.client.send")
 		if err := k.send(&Msg{Cmd: &c}); err != nil {
 			cl.mu.Lock()
 			cl.msgs = append(cl.msgs, "Не удалось отправить приказ: "+err.Error())
