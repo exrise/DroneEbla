@@ -1,0 +1,120 @@
+[
+  {"id": "oilfield", "industry": 1, "repair_hours": 36, "name": "Нефтепромысел", "short": "НП", "hp": 80,
+   "cost": {"money": 100, "steel": 15}, "build_hours": 24, "power": -10,
+   "need_deposit": {"oil": 10}, "export": 6, "buildable": ["ru", "ua"],
+   "desc": "Добывает нефть. Нужен НПЗ в радиусе 300 км. Даёт экспортную выручку."},
+
+  {"id": "refinery", "industry": 3, "need_city_km": 25, "key": true, "repair_hours": 72, "name": "НПЗ", "short": "НПЗ", "hp": 300,
+   "cost": {"money": 3000, "steel": 120, "electronics": 20}, "build_hours": 144, "power": -40,
+   "need_near": "oilfield", "near_km": 300,
+   "produces": {"fuel": 25}, "export": 4, "buildable": ["ru", "ua"],
+   "desc": "Перерабатывает нефть в топливо. Работает, только если рядом есть целый нефтепромысел."},
+
+  {"id": "steel_mill", "industry": 3, "need_city_km": 25, "key": true, "repair_hours": 96, "name": "Металлургический комбинат", "short": "МК", "hp": 300,
+   "cost": {"money": 1600, "steel": 80}, "build_hours": 192, "power": -60,
+   "need_deposit": {"ore": 800, "coal": 0},
+   "produces": {"steel": 12}, "consumes": {"fuel": 1}, "buildable": ["ru", "ua"],
+   "desc": "Выпускает сталь. Нужна руда в радиусе 800 км (рудные районы связаны железной дорогой) и уголь на своей территории."},
+
+  {"id": "chem_plant", "industry": 2, "need_city_km": 25, "repair_hours": 60, "name": "Химзавод (ВВ и пороха)", "short": "ХЗ", "hp": 150,
+   "cost": {"money": 600, "steel": 60, "electronics": 10}, "build_hours": 144, "power": -30,
+   "produces": {"ammo": 14}, "consumes": {"steel": 2, "fuel": 1}, "buildable": ["ru", "ua"],
+   "desc": "Выпускает боеприпасы и взрывчатку."},
+
+  {"id": "electronics_plant", "industry": 1, "need_city_km": 25, "repair_hours": 72, "name": "Завод электроники", "short": "ЭЛ", "hp": 100,
+   "cost": {"money": 300, "steel": 30}, "build_hours": 144, "power": -20,
+   "produces": {"electronics": 3}, "consumes": {"money": 2}, "buildable": ["ru", "ua"],
+   "desc": "Небольшой собственный выпуск электроники. Основная часть — импорт."},
+
+  {"id": "missile_plant", "industry": 4, "need_city_km": 25, "key": true, "repair_hours": 96, "name": "Авиаракетный завод", "short": "АРЗ", "hp": 250,
+   "cost": {"money": 1600, "steel": 120, "electronics": 60}, "build_hours": 240, "power": -40,
+   "capacity": {"air": 10, "drone": 2}, "buildable": ["ru", "ua"],
+   "desc": "Мощность для ракет, крылатых ракет и зенитных ракет."},
+
+  {"id": "drone_workshop", "repair_class": "simple", "need_city_km": 25, "repair_hours": 10, "name": "Цех БПЛА", "short": "ЦБ", "hp": 40,
+   "cost": {"money": 10, "steel": 5, "electronics": 5}, "build_hours": 12, "power": -5,
+   "capacity": {"drone": 4}, "buildable": ["ru", "ua"],
+   "desc": "Малое рассредоточенное производство дронов. Дёшево, быстро, легко поражается."},
+
+  {"id": "training_center", "repair_class": "simple", "repair_hours": 12, "name": "Центр подготовки", "short": "ЦП", "hp": 40,
+   "cost": {"money": 20, "steel": 5, "electronics": 3}, "build_hours": 16, "power": -3,
+   "buildable": ["ru", "ua"],
+   "desc": "Здесь формируются расчёты: мобильные огневые группы и дроны-перехватчики появляются у центров подготовки."},
+
+  {"id": "armor_plant", "industry": 4, "need_city_km": 25, "key": true, "repair_hours": 96, "name": "Бронетанковый завод", "short": "БТЗ", "hp": 250,
+   "cost": {"money": 1000, "steel": 160, "electronics": 20}, "build_hours": 240, "power": -40,
+   "capacity": {"ground": 12}, "buildable": ["ru", "ua"],
+   "desc": "Мощность для бронетехники, артиллерии и мобильных комплексов."},
+
+  {"id": "tpp", "key": true, "repair_hours": 72, "name": "ТЭС", "short": "ТЭС", "hp": 200,
+   "cost": {"money": 1600, "steel": 120}, "build_hours": 240, "power": 600, "buildable": ["ru", "ua"],
+   "desc": "Тепловая электростанция."},
+
+  {"id": "hpp", "key": true, "repair_hours": 120, "name": "ГЭС", "short": "ГЭС", "hp": 400, "cost": {"money": 1000, "steel": 200}, "power": 300,
+   "desc": "Гидроэлектростанция и плотина."},
+
+  {"id": "npp", "repair_hours": 240, "name": "АЭС", "short": "АЭС", "hp": 1000, "cost": {"money": 5000, "steel": 400, "electronics": 100}, "power": 1500, "untargetable": true,
+   "desc": "Атомная электростанция. Удары по АЭС запрещены."},
+
+  {"id": "substation", "repair_class": "simple", "repair_hours": 24, "name": "Подстанция 750 кВ", "short": "ПС", "hp": 60,
+   "cost": {"money": 30, "steel": 10, "electronics": 5}, "build_hours": 24, "transfer": 600, "buildable": ["ru", "ua"],
+   "desc": "Перетоки энергии между областью и соседями."},
+
+  {"id": "rail_hub", "repair_hours": 20, "name": "Железнодорожный узел", "short": "ЖД", "hp": 150, "cost": {"money": 30, "steel": 20}, "supply": 1.0,
+   "desc": "Логистический узел направления."},
+
+  {"id": "rail_station", "repair_class": "simple", "repair_hours": 10, "name": "Железнодорожная станция", "short": "ЖС", "hp": 80, "cost": {"money": 8, "steel": 8}, "supply": 0.4, "desc": "Станция на магистрали: часть снабжения направления. Дёшево чинится, но их много."},
+  {"id": "strategic_depot", "key": true, "repair_class": "simple", "repair_hours": 40, "name": "Стратегический склад", "short": "СС", "hp": 200, "industry": 2,
+   "cost": {"money": 600, "steel": 100, "electronics": 10}, "build_hours": 120, "power": -4,
+   "storage": {"fuel": 130, "steel": 130, "ammo": 170, "electronics": 90, "arsenal": 1500}, "buildable": ["ru", "ua"],
+   "desc": "Единый склад: топливо, сталь, снаряды, электроника, ракеты и дроны. Часть запасов стороны лежит на скрытых складах, их не уничтожить; запас сверх вместимости продаётся. Пока склад полон, заказы на ракеты и дроны стоят; при разрушении видимых складов сгорает запас сверх оставшейся вместимости."},
+
+  {"id": "depot", "repair_class": "simple", "repair_hours": 12, "name": "Склад боеприпасов", "short": "СК", "hp": 80, "supply": 0.6,
+   "cost": {"money": 15, "steel": 10}, "build_hours": 18, "buildable": ["ru", "ua"],
+   "desc": "Полевой склад: добавляет снабжение ближайшему направлению."},
+
+  {"id": "bridge", "repair_hours": 72, "name": "Мост", "short": "М", "hp": 300, "cost": {"money": 50, "steel": 40}, "supply": 1.0, "bridge": true,
+   "desc": "Мост на пути снабжения направления."},
+
+  {"id": "airfield", "repair_hours": 24, "name": "Аэродром", "short": "АЭР", "hp": 200, "cost": {"money": 100, "steel": 30},
+   "aircraft": {"tactical": 20, "fighter": 4}, "intercept": {"km": 120, "channels": 4, "pk_low": 0.35, "engage_sec": 120},
+   "launch": ["tactical", "dronesite"], "launch_rate": 10,
+   "desc": "Тактическая авиация: бонус фронту в радиусе 250 км. Истребители автоматически перехватывают дроны и крылатые ракеты в радиусе 120 км, пока аэродром не под огнём вражеской ПВО. Площадка для разведывательных БПЛА."},
+
+  {"id": "airbase_strat", "key": true, "repair_hours": 36, "name": "Авиабаза дальней авиации", "short": "ДА", "hp": 250, "cost": {"money": 300, "steel": 40, "electronics": 20},
+   "aircraft": {"strategic": 12}, "launch": ["strategic"], "launch_rate": 30,
+   "desc": "Носители крылатых ракет."},
+
+  {"id": "naval_base", "key": true, "repair_hours": 72, "name": "Военно-морская база", "short": "ВМБ", "hp": 300, "cost": {"money": 400, "steel": 80, "electronics": 20},
+   "launch": ["naval"], "launch_rate": 20,
+   "desc": "Корабли и подлодки — носители Калибров."},
+
+  {"id": "oil_port", "key": true, "repair_hours": 48, "name": "Нефтеналивной порт", "short": "ПОРТ", "hp": 200, "cost": {"money": 200, "steel": 40}, "oil_port": true,
+   "desc": "Через него идёт нефтяной экспорт. Повреждение снижает всю нефтяную выручку."},
+
+  {"id": "grain_port", "repair_hours": 48, "name": "Морской торговый порт", "short": "ПОРТ", "hp": 200, "cost": {"money": 150, "steel": 30}, "export": 15,
+   "desc": "Экспорт зерна и металла."},
+
+  {"id": "data_center", "repair_hours": 60, "name": "ЦОД «Палантир»", "short": "ЦОД", "hp": 120, "power": -200, "need_water_km": 10,
+   "cost": {"money": 600, "steel": 120, "electronics": 160}, "build_hours": 96, "buildable": ["ua"],
+   "desc": "Центр обработки данных для «ИИ Палантир». Нужна вода для охлаждения (река, озеро или море в 10 км) и много энергии: при нехватке энергии в области сервис отключается. Без ЦОД подписка не работает. Цель для ударов."},
+
+  {"id": "trade_warehouse", "repair_class": "simple", "repair_hours": 24, "name": "Торговый склад", "short": "ТС", "hp": 60, "tax_h": 1, "cost": {"money": 30, "steel": 20}, "build_hours": 24, "buildable": [],
+   "desc": "Гражданский торговый склад у крупного города: приносит налоги, пока цел. Строить нельзя — стоит с начала игры; разрушение склада бьёт по налогам."},
+
+  {"id": "research", "repair_hours": 60, "name": "НИИ / КБ", "short": "НИИ", "hp": 80, "research": 2,
+   "cost": {"money": 50, "electronics": 10}, "build_hours": 48, "power": -10, "buildable": ["ru", "ua"],
+   "desc": "Ускоряет исследования."},
+
+  {"id": "dronesite", "repair_class": "simple", "repair_hours": 6, "name": "Площадка запуска БПЛА", "short": "ПЗ", "hp": 40,
+   "cost": {"money": 2, "steel": 5}, "build_hours": 8, "launch": ["dronesite"], "launch_rate": 20, "buildable": ["ru", "ua"],
+   "desc": "Пуск ударных и разведывательных БПЛА."},
+
+  {"id": "dronesite2", "repair_class": "simple", "repair_hours": 10, "name": "Площадка запуска БПЛА II", "short": "ПЗ2", "hp": 80,
+   "cost": {"money": 10, "steel": 15, "electronics": 5}, "build_hours": 16, "launch": ["dronesite"], "launch_rate": 45, "buildable": ["ru", "ua"],
+   "desc": "Второй уровень: пусковые рельсы, катапульты и укрытия. Накапливает и запускает больше дронов за раз (45 против 20)."},
+
+  {"id": "dronesite3", "repair_class": "simple", "repair_hours": 16, "name": "Площадка запуска БПЛА III", "short": "ПЗ3", "hp": 150,
+   "cost": {"money": 30, "steel": 35, "electronics": 15}, "build_hours": 30, "launch": ["dronesite"], "launch_rate": 90, "buildable": ["ru", "ua"],
+   "desc": "Третий уровень: крупный комплекс с автоматизированной подачей и укрытиями. Запускает до 90 дронов за раз."}
+]

@@ -1,0 +1,20 @@
+# сборки и рабочие файлы
+/droneebla
+*.log
+/saves/
+/data/
+/dist/
+
+# релиз: рабочие файлы игрока и сборки
+/release/saves/
+/release/logs/
+/release/data/
+/release/backup_*/
+/release/settings.json
+/release/Attrition.exe
+/release/*.log
+/train/
+/train_ua/
+*.pprof
+*.tmp
+crash_*.txt
