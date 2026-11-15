@@ -13,6 +13,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 
 	"github.com/exrise/droneebla/internal/fsutil"
+	"github.com/exrise/droneebla/internal/netplay"
 )
 
 // Settings — настройки экрана; лежат в settings.json рядом с игрой.
@@ -29,6 +30,8 @@ type Settings struct {
 	VoiceMaxSec int    `json:"voice_max_sec"`
 	// Сколько новейших журналов партий и папок голосовых заметок хранить в logs; 0 — не чистить.
 	KeepLogs int `json:"keep_logs"`
+	// Имя игрока в сетевой игре (пусто — «Игрок N»).
+	PlayerName string `json:"player_name"`
 }
 
 const (
@@ -101,6 +104,7 @@ func (s *Settings) normalize() {
 	if s.KeepLogs < 0 || s.KeepLogs > 100000 {
 		s.KeepLogs = d.KeepLogs
 	}
+	s.PlayerName = netplay.CleanName(s.PlayerName)
 }
 
 // renderQuality — доля физического разрешения, в которой рисуется кадр.
@@ -184,6 +188,9 @@ func stepScale(cur float64, up bool) float64 {
 // SetSettings передаёт игре загруженные настройки; окно к этому моменту уже создано с нужным размером.
 func (g *Game) SetSettings(s Settings, path string) {
 	g.set, g.setPath = s, path
+	g.nameField = TextField{Text: s.PlayerName, Max: netplay.MaxNameRunes,
+		Allowed: func(r rune) bool { return r >= 32 && r != 127 }}
+	netplay.PlayerName = s.PlayerName
 	if os.Getenv("DRONEEBLA_FLAT") == "" {
 		g.glass = s.Glass
 	}
@@ -452,6 +459,16 @@ func (g *Game) drawSettingsBody(cx, y int) int {
 		g.setGlassOpacity(v)
 	}
 	drawText(u.screen, fmt.Sprintf("%.0f%%", g.set.GlassOpacity*100), float64(cx+menuW/2-6), float64(y+9), 13, colText, 2)
+	y += 32 + gap
+
+	section("Имя игрока в сетевой игре")
+	g.nameField.Draw(u, x0, y, 280, 32)
+	if g.nameField.Text != g.set.PlayerName {
+		g.set.PlayerName = g.nameField.Text
+		netplay.PlayerName = g.set.PlayerName
+		g.saveSettings()
+	}
+	drawText(u.screen, "пусто — «Игрок N»", float64(x0+280+14), float64(y+9), 13, colDim, 0)
 	return y + 32 + gap + 4
 }
 
@@ -491,7 +508,7 @@ func (g *Game) drawGameMenu() {
 	pw, ph := 640, 330
 	switch g.menuPage {
 	case 1:
-		ph = 560
+		ph = 630
 	case 2:
 		ph = 380
 	}

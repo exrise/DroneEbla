@@ -155,17 +155,14 @@ var noteCounter atomic.Uint32
 
 // SendNote — клиент отправляет комментарий хосту кусками.
 func (cl *Client) SendNote(n Note) {
-	cl.mu.Lock()
-	k := cl.k
-	cl.mu.Unlock()
 	id := noteCounter.Add(1)
 	go func() {
 		defer crash.Guard("netplay.client.note")
 		for _, c := range chunkNote(id, n) {
-			if err := k.send(&Msg{Voice: c}); err != nil {
-				cl.mu.Lock()
-				cl.msgs = append(cl.msgs, "Не удалось отправить комментарий: "+err.Error())
-				cl.mu.Unlock()
+			// Куски идут через общий поток-отправитель по одному и уступают дорогу приказам.
+			select {
+			case cl.bulk <- &Msg{Voice: c}:
+			case <-cl.done:
 				return
 			}
 		}
@@ -188,9 +185,16 @@ func (h *Host) handleVoice(p *player, c *VoiceChunk) {
 }
 
 // who — как подписывать автора: имя для людей и короткий ключ для имён файлов.
-func who(id int) (name, key string) {
+func (h *Host) who(id int) (name, key string) {
 	if id == 0 {
-		return "Хост", "host"
+		return h.hostName(), "host"
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, p := range h.players {
+		if p.id == id && p.name != "" {
+			return p.name, fmt.Sprintf("p%d", id)
+		}
 	}
 	return fmt.Sprintf("Игрок %d", id), fmt.Sprintf("p%d", id)
 }
@@ -256,7 +260,7 @@ func (h *Host) noteSnapshot(key string) (dir, base string, hostTime float64, sav
 
 // processNote сохраняет заметку: файлы, срез состояния, сейв — сразу; распознавание речи — в фоне.
 func (h *Host) processNote(from, side int, n Note) {
-	name, key := who(from)
+	name, key := h.who(from)
 	dir, base, hostTime, saveErr, mkErr := h.noteSnapshot(key)
 	if dir == "" {
 		h.reply(from, "Комментарий не сохранён: журналы партий отключены")

@@ -73,9 +73,19 @@ func (w *World) Apply(c Command) string {
 	return e
 }
 
+// Пределы размера приказа (приказы приходят по сети от других игроков).
+const (
+	MaxCmdPts  = 8192 // точек (укрепления — по тайлу, удары — несколько путевых точек)
+	MaxCmdVals = 16   // чисел
+	MaxCmdText = 128  // длина строк Item и Text
+)
+
 func (w *World) apply(c Command) string {
 	if c.Side < 0 || c.Side > 1 {
 		return "неверная сторона"
+	}
+	if len(c.Pts) > MaxCmdPts || len(c.Vals) > MaxCmdVals || len(c.Item) > MaxCmdText || len(c.Text) > MaxCmdText {
+		return "слишком большой приказ"
 	}
 	if w.Winner >= 0 && c.Kind != CmdSpeed && c.Kind != CmdPause {
 		return "Партия окончена"

@@ -81,8 +81,12 @@ func (h *Host) startAnnounce() {
 		t := time.NewTicker(1500 * time.Millisecond)
 		defer t.Stop()
 		for {
+			label := name
+			if pn := CleanName(PlayerName); pn != "" {
+				label = pn + " (" + name + ")"
+			}
 			h.mu.Lock()
-			a := announce{Magic: announceMagic, Version: Version, Hash: h.dataHash, Port: port, Name: name, Players: len(h.players) + 1, Started: h.started}
+			a := announce{Magic: announceMagic, Version: Version, Hash: h.dataHash, Port: port, Name: label, Players: len(h.players) + 1, Started: h.started}
 			h.mu.Unlock()
 			b, _ := json.Marshal(a)
 			for _, to := range broadcastAddrs() {

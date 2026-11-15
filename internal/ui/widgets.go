@@ -11,8 +11,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/inpututil"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"github.com/hajimehoshi/ebiten/v2/vector"
+
+	"github.com/exrise/droneebla/internal/clipboard"
 )
 
 // Палитра.
@@ -115,6 +118,7 @@ type input struct {
 	tick       int
 	chars      []rune // введённые за тики с прошлого кадра символы
 	backspace  int    // нажатия Backspace (с автоповтором) с прошлого кадра
+	pasteReq   bool   // нажато Ctrl+V или Shift+Insert: поле с фокусом вставит текст из буфера обмена
 }
 
 // UI — непосредственный режим: виджеты рисуются и обрабатывают ввод в Draw.
@@ -513,6 +517,17 @@ func (in *input) collectTextInput() {
 	if repeatKey(ebiten.KeyBackspace) {
 		in.backspace++
 	}
+	if (ctrlHeld() && inpututil.IsKeyJustPressed(ebiten.KeyV)) || (shiftHeld() && inpututil.IsKeyJustPressed(ebiten.KeyInsert)) {
+		in.pasteReq = true
+	}
+}
+
+// paste вставляет текст из буфера обмена: первая строка, без пробелов по краям, с теми же ограничениями, что и ввод.
+func (t *TextField) paste(s string) {
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		s = s[:i]
+	}
+	t.applyInput([]rune(strings.TrimSpace(s)), 0)
 }
 
 // Draw рисует поле и обрабатывает ввод.
@@ -525,6 +540,10 @@ func (t *TextField) Draw(u *UI, x, y, w, h int) {
 	if t.Focused {
 		t.applyInput(u.in.chars, u.in.backspace)
 		u.in.chars, u.in.backspace = nil, 0
+		if u.in.pasteReq {
+			u.in.pasteReq = false
+			t.paste(clipboard.Text())
+		}
 	}
 	if u.on {
 		rc := [3]float32{1, 1, 1}

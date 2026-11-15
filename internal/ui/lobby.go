@@ -117,13 +117,27 @@ func (g *Game) drawLobby() {
 	default:
 		g.centerText("Вы в игре. Ждём, пока хост начнёт партию…", cx, float64(by-54), 640, 13, colDim)
 	}
-	if u.Button(cx-210, by, 200, 40, "Выйти") {
+	exit := "Выйти"
+	if g.sess.Lost() {
+		exit = "В главное меню"
+	}
+	if u.Button(cx-210, by, 200, 40, exit) {
 		g.leaveLobby()
+		return
 	}
 	for _, m := range g.sess.Messages() {
 		g.menuErr = m
 	}
+	ey := float64(by + 56)
+	// Состояние связи: переподключение, причина обрыва; потеря связи окончательная — крупно и красным.
+	if st := g.sess.Status(); st != "" && st != netplay.StatusLobby {
+		col := colWarn
+		if g.sess.Lost() {
+			col = colBad
+		}
+		ey = g.centerText(st, cx, ey, 640, 14, col) + 4
+	}
 	if g.menuErr != "" {
-		g.centerText(g.menuErr, cx, float64(by+56), 640, 14, colWarn)
+		g.centerText(g.menuErr, cx, ey, 640, 14, colWarn)
 	}
 }

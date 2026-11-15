@@ -177,6 +177,9 @@ func (g *Game) drawGame() {
 	g.drawToasts()
 	g.drawTechTree()
 	if st := g.sess.Status(); st != "" {
+		if g.sess.Lost() {
+			st += " — выйдите в главное меню (Esc)"
+		}
 		w := textWidth(st, 15) + 36
 		cx := float64(g.cam.X) + float64(g.cam.W)/2
 		u.plate(cx-w/2, float64(topH+10), w, 34, color.RGBA{120, 30, 20, 235}, colBad)

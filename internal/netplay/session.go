@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/gob"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -17,7 +18,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/exrise/droneebla/internal/ai"
 	"github.com/exrise/droneebla/internal/crash"
@@ -28,7 +31,7 @@ import (
 )
 
 // Version — версия протокола.
-const Version = 19
+const Version = 20
 
 // DefaultPort — порт по умолчанию.
 const DefaultPort = 27015
@@ -48,14 +51,53 @@ type Session interface {
 	IsHost() bool
 	Sandbox() bool
 	Status() string // "" — идёт игра
+	Lost() bool     // связь с хостом потеряна окончательно (переподключение не удалось)
 	Save(path string) error
 	Close()
 }
+
+// StatusLobby — состояние клиента, пока партия не началась.
+const StatusLobby = "Лобби"
 
 // Hello — первое сообщение клиента.
 type Hello struct {
 	Version  int
 	DataHash string
+	Name     string // имя игрока (пусто — «Игрок N»)
+}
+
+// PlayerName — имя этого игрока в сетевой игре; выставляет интерфейс до создания или подключения к игре.
+var PlayerName string
+
+// MaxNameRunes — предельная длина имени игрока.
+const MaxNameRunes = 20
+
+// CleanName приводит имя игрока к допустимому виду: без управляющих символов и лишних пробелов, не длиннее MaxNameRunes.
+func CleanName(s string) string {
+	var out []rune
+	space := false
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsSpace(r) {
+			space = true
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		need := 1
+		if space && len(out) > 0 {
+			need = 2 // пробел между словами и сам знак
+		}
+		if len(out)+need > MaxNameRunes {
+			break
+		}
+		if need == 2 {
+			out = append(out, ' ')
+		}
+		space = false
+		out = append(out, r)
+	}
+	return string(out)
 }
 
 // MaxPerSide — сколько игроков может играть за одну сторону; всего до 6.
@@ -127,11 +169,46 @@ type conn struct {
 	enc *gob.Encoder
 	dec *gob.Decoder
 	mu  sync.Mutex
+	lim *limitReader // предел размера входящего сообщения (только на стороне хоста)
 }
 
-func newConn(c net.Conn) *conn {
+// maxClientMsg — самое большое сообщение от клиента (в разжатом виде): приказы малы, куски голоса — 64 КБ.
+const maxClientMsg = 4 << 20
+
+var errMsgTooBig = errors.New("слишком большое сообщение")
+
+// limitReader не даёт прочитать больше max байт между сбросами счётчика (защита от «бомбы» в сжатом потоке).
+type limitReader struct {
+	r   io.Reader
+	n   int64
+	max int64
+}
+
+func (l *limitReader) Read(p []byte) (int, error) {
+	if l.n >= l.max {
+		return 0, errMsgTooBig
+	}
+	if rem := l.max - l.n; int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	n, err := l.r.Read(p)
+	l.n += int64(n)
+	return n, err
+}
+
+func newConn(c net.Conn) *conn { return newConnLimit(c, 0) }
+
+// newConnLimit — соединение, у которого входящее сообщение не может быть больше max байт (0 — без предела).
+func newConnLimit(c net.Conn, max int64) *conn {
 	fw, _ := flate.NewWriter(c, flate.BestSpeed)
-	return &conn{c: c, fw: fw, enc: gob.NewEncoder(fw), dec: gob.NewDecoder(flate.NewReader(c))}
+	k := &conn{c: c, fw: fw, enc: gob.NewEncoder(fw)}
+	var r io.Reader = flate.NewReader(c)
+	if max > 0 {
+		k.lim = &limitReader{r: r, max: max}
+		r = k.lim
+	}
+	k.dec = gob.NewDecoder(r)
+	return k
 }
 
 func (k *conn) send(m *Msg) error {
@@ -145,6 +222,9 @@ func (k *conn) send(m *Msg) error {
 }
 
 func (k *conn) recv() (*Msg, error) {
+	if k.lim != nil {
+		k.lim.n = 0
+	}
 	var m Msg
 	err := k.dec.Decode(&m)
 	return &m, err
@@ -204,12 +284,19 @@ type Host struct {
 	noteN    int
 	crashed  string // непусто, если симуляция упала: партия остановлена, это текст для игроков
 
-	tickHook func() // только для тестов: вызывается в начале каждого шага цикла хоста
+	greeting atomic.Int32 // сколько соединений сейчас проходят рукопожатие
+
+	tickHook func()            // только для тестов: вызывается в начале каждого шага цикла хоста
+	cmdHook  func(sim.Command) // только для тестов: вызывается для каждого приказа клиента перед выполнением
 }
+
+// maxGreeting — сколько соединений одновременно может проходить рукопожатие (остальные закрываются сразу).
+const maxGreeting = 16
 
 // player — подключённый клиент.
 type player struct {
 	id      int
+	name    string // имя в лобби (уникальное)
 	k       *conn
 	side    int // -1 — не выбрана
 	sending bool
@@ -294,44 +381,93 @@ func (h *Host) accept() {
 		if err != nil {
 			return
 		}
-		keepAlive(c)
-		k := newConn(c)
-		c.SetReadDeadline(time.Now().Add(10 * time.Second))
-		m, err := k.recv()
-		c.SetReadDeadline(time.Time{})
-		if err != nil || m.Hello == nil {
+		// Рукопожатие — в своей горутине: молчащее соединение не должно задерживать остальных.
+		if h.greeting.Add(1) > maxGreeting {
+			h.greeting.Add(-1)
 			c.Close()
 			continue
 		}
-		if m.Hello.Version != Version {
-			k.send(&Msg{Welcome: &Welcome{Error: "разные версии игры"}})
-			c.Close()
-			continue
-		}
-		if m.Hello.DataHash != h.dataHash {
-			k.send(&Msg{Welcome: &Welcome{Error: "игровые данные (папка data) у игроков различаются"}})
-			c.Close()
-			continue
-		}
-		h.mu.Lock()
-		if len(h.players) >= 2*MaxPerSide-1 {
-			h.mu.Unlock()
-			k.send(&Msg{Welcome: &Welcome{Error: "в игре уже 6 игроков"}})
-			c.Close()
-			continue
-		}
-		p := &player{id: h.nextID, k: k, side: -1}
-		h.nextID++
-		h.players = append(h.players, p)
-		h.note(fmt.Sprintf("Игрок %d подключился: %s", p.id, c.RemoteAddr().String()))
-		h.msgs = append(h.msgs, fmt.Sprintf("Игрок %d подключился", p.id))
-		ls := h.lobbyFor(p.id)
-		h.mu.Unlock()
-		k.send(&Msg{Welcome: &Welcome{ID: p.id}})
-		k.send(&Msg{Lobby: ls})
-		h.broadcastLobby(p.id)
-		go h.readPlayer(p)
+		go func() {
+			defer h.greeting.Add(-1)
+			defer crash.Guard("netplay.greet", func(any) { c.Close() })
+			h.greet(c)
+		}()
 	}
+}
+
+// greet проверяет первое сообщение нового соединения и принимает игрока.
+func (h *Host) greet(c net.Conn) {
+	keepAlive(c)
+	k := newConnLimit(c, maxClientMsg)
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	m, err := k.recv()
+	c.SetReadDeadline(time.Time{})
+	if err != nil || m.Hello == nil {
+		c.Close()
+		return
+	}
+	if m.Hello.Version != Version {
+		k.send(&Msg{Welcome: &Welcome{Error: "разные версии игры"}})
+		c.Close()
+		return
+	}
+	if m.Hello.DataHash != h.dataHash {
+		k.send(&Msg{Welcome: &Welcome{Error: "игровые данные (папка data) у игроков различаются"}})
+		c.Close()
+		return
+	}
+	h.mu.Lock()
+	if len(h.players) >= 2*MaxPerSide-1 {
+		h.mu.Unlock()
+		k.send(&Msg{Welcome: &Welcome{Error: "в игре уже 6 игроков"}})
+		c.Close()
+		return
+	}
+	p := &player{id: h.nextID, k: k, side: -1}
+	h.nextID++
+	p.name = h.uniqueName(m.Hello.Name, p.id)
+	h.players = append(h.players, p)
+	h.note(fmt.Sprintf("%s подключился: %s", p.name, c.RemoteAddr().String()))
+	h.msgs = append(h.msgs, p.name+" подключился")
+	ls := h.lobbyFor(p.id)
+	h.mu.Unlock()
+	k.send(&Msg{Welcome: &Welcome{ID: p.id}})
+	k.send(&Msg{Lobby: ls})
+	h.broadcastLobby(p.id)
+	go h.readPlayer(p)
+}
+
+// hostName — имя хоста в лобби.
+func (h *Host) hostName() string {
+	if n := CleanName(PlayerName); n != "" {
+		return n
+	}
+	return "Хост"
+}
+
+// uniqueName — имя нового игрока: чужое и пустое заменяется на «Игрок N», совпадающее с занятым получает номер (под блокировкой).
+func (h *Host) uniqueName(raw string, id int) string {
+	base := CleanName(raw)
+	if base == "" {
+		return fmt.Sprintf("Игрок %d", id)
+	}
+	name := base
+	for n := 2; h.nameTaken(name); n++ {
+		name = fmt.Sprintf("%s (%d)", base, n)
+	}
+	return name
+}
+
+func (h *Host) nameTaken(name string) bool {
+	if strings.EqualFold(name, h.hostName()) {
+		return true
+	}
+	for _, p := range h.players {
+		if strings.EqualFold(p.name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // note пишет заметку в журнал партии (под блокировкой хоста).
@@ -388,9 +524,9 @@ func (h *Host) ToggleBot(side int) {
 // lobbyFor — состояние лобби для игрока id.
 func (h *Host) lobbyFor(id int) *LobbyState {
 	ls := &LobbyState{You: id, Started: h.started, Max: MaxPerSide, Bots: [2]bool{h.bots[0] != nil, h.bots[1] != nil}}
-	ls.Players = append(ls.Players, LobbyPlayer{ID: 0, Name: "Хост", Side: h.side, Host: true})
+	ls.Players = append(ls.Players, LobbyPlayer{ID: 0, Name: h.hostName(), Side: h.side, Host: true})
 	for _, p := range h.players {
-		ls.Players = append(ls.Players, LobbyPlayer{ID: p.id, Name: fmt.Sprintf("Игрок %d", p.id), Side: p.side})
+		ls.Players = append(ls.Players, LobbyPlayer{ID: p.id, Name: p.name, Side: p.side})
 	}
 	return ls
 }
@@ -429,7 +565,7 @@ func (h *Host) pick(p *player, side int) string {
 		return fmt.Sprintf("За %s уже %d игрока", data.SideNames[side], MaxPerSide)
 	}
 	p.side = side
-	h.note(fmt.Sprintf("Игрок %d выбрал сторону: %s", p.id, data.SideNames[side]))
+	h.note(fmt.Sprintf("%s выбрал сторону: %s", p.name, data.SideNames[side]))
 	return ""
 }
 
@@ -442,8 +578,8 @@ func (h *Host) dropPlayer(p *player, why string) {
 			break
 		}
 	}
-	h.note(fmt.Sprintf("Игрок %d отключился: %s", p.id, why))
-	h.msgs = append(h.msgs, fmt.Sprintf("Игрок %d отключился (%s)", p.id, why))
+	h.note(fmt.Sprintf("%s отключился: %s", p.name, why))
+	h.msgs = append(h.msgs, fmt.Sprintf("%s отключился (%s)", p.name, why))
 	h.mu.Unlock()
 	p.k.c.Close()
 	h.broadcastLobby(-1)
@@ -495,6 +631,9 @@ func (h *Host) readPlayer(p *player) {
 				e = "Скоростью и паузой управляет хост"
 			default:
 				c.Side, c.Player = p.side, p.id
+				if h.cmdHook != nil {
+					h.cmdHook(c)
+				}
 				e = h.safeApply(c)
 			}
 			h.mu.Unlock()
@@ -738,6 +877,7 @@ func (h *Host) SetSide(s int) {
 
 func (h *Host) IsHost() bool  { return true }
 func (h *Host) Sandbox() bool { return h.sandbox }
+func (h *Host) Lost() bool    { return false }
 
 func (h *Host) Status() string {
 	h.mu.Lock()
@@ -837,9 +977,22 @@ type Client struct {
 	closed bool
 	addr   string // адрес хоста для переподключения
 	hash   string
+	lost   bool // переподключение не удалось: связь с хостом потеряна окончательно
 	// lastSide — сторона, за которую играли до обрыва (-1 — не выбирали).
 	lastSide int
+
+	// Исходящие сообщения уходят одним потоком-отправителем, чтобы приказы доходили до хоста строго по порядку.
+	out  chan *Msg // приказы и выбор стороны
+	bulk chan *Msg // крупные куски (голосовые комментарии): уходят, когда очередь приказов пуста
+	done chan struct{}
+	once sync.Once
 }
+
+// Размеры очередей исходящих сообщений клиента.
+const (
+	outQueue  = 1024
+	bulkQueue = 4
+)
 
 // keepAlive включает TCP keep-alive: обрыв связи замечается за десятки секунд, а не часы.
 func keepAlive(c net.Conn) {
@@ -857,7 +1010,7 @@ func handshake(addr, dataHash string) (*conn, int, error) {
 	}
 	keepAlive(c)
 	k := newConn(c)
-	if err := k.send(&Msg{Hello: &Hello{Version: Version, DataHash: dataHash}}); err != nil {
+	if err := k.send(&Msg{Hello: &Hello{Version: Version, DataHash: dataHash, Name: CleanName(PlayerName)}}); err != nil {
 		c.Close()
 		return nil, 0, err
 	}
@@ -888,13 +1041,67 @@ func Connect(addr string, dataHash string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	cl := &Client{k: k, id: id, status: "Лобби", addr: addr, hash: dataHash, lastSide: -1}
+	cl := &Client{k: k, id: id, status: StatusLobby, addr: addr, hash: dataHash, lastSide: -1,
+		out: make(chan *Msg, outQueue), bulk: make(chan *Msg, bulkQueue), done: make(chan struct{})}
 	go cl.read()
+	go cl.sender()
 	return cl, nil
 }
 
-// Попытки переподключения после обрыва связи.
-const (
+// sender — единственный поток, пишущий в соединение клиента: сообщения уходят в порядке постановки в очередь,
+// приказы обгоняют крупные куски.
+func (cl *Client) sender() {
+	defer crash.Guard("netplay.client.sender")
+	for {
+		var m *Msg
+		select {
+		case m = <-cl.out:
+		default:
+			select {
+			case m = <-cl.out:
+			case m = <-cl.bulk:
+			case <-cl.done:
+				return
+			}
+		}
+		cl.mu.Lock()
+		k := cl.k
+		cl.mu.Unlock()
+		if err := k.send(m); err != nil {
+			cl.sendFailed(m, err)
+		}
+	}
+}
+
+// sendFailed сообщает игроку, что сообщение не ушло (если клиент не закрыт нарочно).
+func (cl *Client) sendFailed(m *Msg, err error) {
+	what := "Не удалось отправить приказ: "
+	switch {
+	case m.Voice != nil:
+		what = "Не удалось отправить комментарий: "
+	case m.Pick != nil:
+		what = "Не удалось выбрать сторону: "
+	}
+	cl.mu.Lock()
+	if !cl.closed {
+		cl.msgs = append(cl.msgs, what+err.Error())
+	}
+	cl.mu.Unlock()
+}
+
+// enqueue ставит сообщение в очередь отправки; если очередь переполнена (хост не отвечает), сообщение отбрасывается.
+func (cl *Client) enqueue(m *Msg) {
+	select {
+	case cl.out <- m:
+	default:
+		cl.mu.Lock()
+		cl.msgs = append(cl.msgs, "Связь с хостом перегружена: приказ отброшен")
+		cl.mu.Unlock()
+	}
+}
+
+// Попытки переподключения после обрыва связи (переменные — чтобы тесты не ждали по 10 секунд).
+var (
 	reconnectTries = 5
 	reconnectPause = 2 * time.Second
 )
@@ -972,7 +1179,7 @@ func (cl *Client) reconnect(cause error) bool {
 		why = "хост закрыл соединение"
 	}
 	if addr == "" {
-		cl.setStatus(capFirst(why))
+		cl.giveUp(capFirst(why))
 		return false
 	}
 	for n := 1; n <= reconnectTries; n++ {
@@ -999,18 +1206,32 @@ func (cl *Client) reconnect(cause error) bool {
 		cl.msgs = append(cl.msgs, "Связь восстановлена")
 		cl.mu.Unlock()
 		if side >= 0 {
-			go k.send(&Msg{Pick: &Pick{Side: side}})
+			cl.enqueue(&Msg{Pick: &Pick{Side: side}})
 		}
 		return true
 	}
-	cl.setStatus(capFirst(why))
+	cl.giveUp(capFirst(why))
 	return false
+}
+
+// giveUp фиксирует окончательную потерю связи с хостом.
+func (cl *Client) giveUp(why string) {
+	cl.mu.Lock()
+	cl.status, cl.lost = why, true
+	cl.mu.Unlock()
 }
 
 func (cl *Client) setStatus(s string) {
 	cl.mu.Lock()
 	cl.status = s
 	cl.mu.Unlock()
+}
+
+// Lost — связь с хостом потеряна окончательно (все попытки переподключения исчерпаны).
+func (cl *Client) Lost() bool {
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	return cl.lost
 }
 
 func capFirst(s string) string {
@@ -1032,17 +1253,7 @@ func (cl *Client) Send(c sim.Command) {
 		return
 	}
 	c.Side = cl.Side()
-	cl.mu.Lock()
-	k := cl.k
-	cl.mu.Unlock()
-	go func() {
-		defer crash.Guard("netplay.client.send")
-		if err := k.send(&Msg{Cmd: &c}); err != nil {
-			cl.mu.Lock()
-			cl.msgs = append(cl.msgs, "Не удалось отправить приказ: "+err.Error())
-			cl.mu.Unlock()
-		}
-	}()
+	cl.enqueue(&Msg{Cmd: &c})
 }
 
 func (cl *Client) Messages() []string {
@@ -1071,10 +1282,7 @@ func (cl *Client) Lobby() *LobbyState {
 
 // PickSide просит хост перевести игрока на сторону side.
 func (cl *Client) PickSide(side int) {
-	cl.mu.Lock()
-	k := cl.k
-	cl.mu.Unlock()
-	go k.send(&Msg{Pick: &Pick{Side: side}})
+	cl.enqueue(&Msg{Pick: &Pick{Side: side}})
 }
 
 func (cl *Client) StartGame()    {}
@@ -1097,6 +1305,7 @@ func (cl *Client) Close() {
 	cl.closed = true
 	k := cl.k
 	cl.mu.Unlock()
+	cl.once.Do(func() { close(cl.done) })
 	k.c.Close()
 }
 

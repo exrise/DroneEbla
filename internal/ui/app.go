@@ -82,6 +82,7 @@ type Game struct {
 	menuCheat      bool // галочка «всё открыто» в настройке песочницы
 	set            Settings
 	setPath        string
+	nameField      TextField // поле «Имя игрока» в настройках
 	setDirty       bool      // настройки изменены и ещё не записаны на диск
 	setWrote       time.Time // когда settings.json писался в последний раз
 	winSeen        [2]int    // последний замеченный размер окна и тик, когда он появился
@@ -275,7 +276,7 @@ func (g *Game) resetInput() {
 	in := &g.ui.in
 	in.click, in.rclick, in.dblclick, in.consumed, in.overUI = false, false, false, false, false
 	in.wheel = 0
-	in.chars, in.backspace = in.chars[:0], 0
+	in.chars, in.backspace, in.pasteReq = in.chars[:0], 0, false
 }
 
 // Draw — отрисовка и обработка интерфейса (непосредственный режим); паника обрабатывается, как в Update.
@@ -367,7 +368,7 @@ func (g *Game) menuFrame(title string) (int, int) {
 	cx := u.W / 2
 	g.drawLogo(float64(cx), 34)
 	drawText(u.screen, "Война на истощение: экономика, дроны и ПВО", float64(cx), 104, 17, colDim, 1)
-	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 470, sceneLoad: 640, sceneLobby: 520, sceneSettings: 600}[g.scene]
+	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 470, sceneLoad: 640, sceneLobby: 520, sceneSettings: 670}[g.scene]
 	if ph == 0 || ph > u.H-150-24 {
 		ph = u.H - 150 - 24
 	}
