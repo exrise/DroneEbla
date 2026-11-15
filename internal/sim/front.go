@@ -52,7 +52,7 @@ func (w *World) dirPower(s, d int) float64 {
 // supply — снабжение направления: доля целых логистических узлов.
 func (w *World) supply(s, d int) float64 {
 	cur, max := 0.0, 0.0
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s {
 			continue
 		}
@@ -81,7 +81,7 @@ func (w *World) airSupport(s, d int, cx, cy float64, dtH float64) float64 {
 	r := w.cat.Rules
 	planes := 0.0
 	var fields []*Building
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s || b.Aircraft == nil || b.Aircraft["tactical"] <= 0 || !b.Operational() {
 			continue
 		}
@@ -92,7 +92,7 @@ func (w *World) airSupport(s, d int, cx, cy float64, dtH float64) float64 {
 	}
 	// Вражеское ПВО у фронта.
 	ad := 0
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.Side == s || u.State != UnitDeployed {
 			continue
 		}
@@ -318,7 +318,7 @@ func (w *World) captureTile(i, s int) {
 	delete(w.FortJobs, i)
 	cx, cy := w.m.TileCenter(i%w.m.W, i/w.m.W)
 	half := w.m.TileKm / 2
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if math.Abs(b.X-cx) <= half && math.Abs(b.Y-cy) <= half && b.Side != s {
 			b.HP *= 1 - r.CaptureDamage
 			b.Side = s
@@ -329,7 +329,8 @@ func (w *World) captureTile(i, s int) {
 			w.Sides[old].Known[b.ID] = &Contact{ID: b.ID, Type: b.Type, X: b.X, Y: b.Y, Seen: w.Time, HP: b.frac(), Source: "потерян"}
 		}
 	}
-	for id, u := range w.Units {
+	for _, u := range w.unitsByID() {
+		id := u.ID
 		if u.Side != s && w.tileOf(u.X, u.Y) == i {
 			w.retreat(id, u, i)
 			delete(w.Sides[s].Known, id) // старая метка на захваченной территории не нужна
@@ -418,7 +419,7 @@ func (w *World) retreat(id uint32, u *Unit, from int) {
 	u.HP -= ut.HP * r.RetreatDamage
 	if best < 0 || u.HP <= 0 {
 		w.LogAt(u.Side, 2, "Юнит уничтожен при отступлении: "+ut.Name, u.X, u.Y)
-		delete(w.Units, id)
+		w.delUnit(id)
 		w.sens.valid = false
 		return
 	}

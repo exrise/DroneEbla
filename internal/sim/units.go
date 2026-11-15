@@ -27,7 +27,7 @@ func (w *World) railNodes(s int) (board, blocked []bool) {
 	board = make([]bool, m.W*m.H)
 	blocked = make([]bool, m.W*m.H)
 	r := w.cat.Rules.RailStationTiles
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s || (b.Type != "rail_station" && b.Type != "rail_hub") {
 			continue
 		}
@@ -66,7 +66,7 @@ func (w *World) railNodes(s int) (board, blocked []bool) {
 func (w *World) railCutAt(s int, x, y float64) bool {
 	m := w.m
 	tx, ty := m.TileAt(x, y)
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s || (b.Type != "rail_station" && b.Type != "rail_hub") || b.Operational() {
 			continue
 		}
@@ -306,7 +306,8 @@ func PathETA(m *world.MapData, r data.Rules, u *Unit, ut *data.UnitType) float64
 
 // units — марш, свёртывание, перезарядка.
 func (w *World) units(dtMin float64) {
-	for id, u := range w.Units {
+	for _, u := range w.unitsByID() {
+		id := u.ID
 		ut := w.cat.UnitByID[u.Type]
 		// Линия фронта ушла: юнит оказался на тайле противника — отходит на свою землю (или гибнет).
 		if i := w.tileOf(u.X, u.Y); i >= 0 && w.m.Terrain[i] == 1 && w.OwnerSide(i) == 1-u.Side {

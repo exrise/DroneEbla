@@ -91,7 +91,7 @@ func (w *World) step(dtMin float64) {
 	}
 	// Мелкие подшаги для быстрых боеприпасов.
 	sub := 1
-	for _, p := range w.Projs {
+	for _, p := range w.projsByID() {
 		if m := w.cat.MunitionByID[p.Munition]; m != nil {
 			if n := int(m.SpeedKmh/60*dtMin/4) + 1; n > sub {
 				sub = n

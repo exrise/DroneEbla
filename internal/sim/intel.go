@@ -176,7 +176,7 @@ func (w *World) groundVision(s int) {
 			}
 		}
 	}
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.Side == s {
 			mark(u.X, u.Y, w.cat.UnitByID[u.Type].Vision)
 		}
@@ -187,14 +187,16 @@ func (w *World) groundVision(s int) {
 			sd.SeenAt[i] = float32(w.Time)
 		}
 	}
-	for id, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
+		id := b.ID
 		if b.Side != s && !b.Masked {
 			if i := w.tileOf(b.X, b.Y); i >= 0 && vis[i] {
 				w.observe(s, id, SensorOptical, "наблюдение")
 			}
 		}
 	}
-	for id, u := range w.Units {
+	for _, u := range w.unitsByID() {
+		id := u.ID
 		if u.Side != s {
 			if i := w.tileOf(u.X, u.Y); i >= 0 && vis[i] {
 				w.observe(s, id, SensorOptical, "наблюдение")
@@ -241,7 +243,8 @@ func (w *World) sweep(s int, p SatPass, f0, f1 float64, sensor, name string) {
 		return perp <= half
 	}
 	src := "спутник " + name
-	for id, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
+		id := b.ID
 		if b.Side == s || !in(b.X, b.Y) {
 			continue
 		}
@@ -250,7 +253,8 @@ func (w *World) sweep(s int, p SatPass, f0, f1 float64, sensor, name string) {
 		}
 		w.observe(s, id, sensor, src)
 	}
-	for id, u := range w.Units {
+	for _, u := range w.unitsByID() {
+		id := u.ID
 		if u.Side != s && in(u.X, u.Y) {
 			w.observe(s, id, sensor, src)
 		}
@@ -272,7 +276,7 @@ func (w *World) sweep(s int, p SatPass, f0, f1 float64, sensor, name string) {
 // reconDrones — обзор разведывательных БПЛА (оптика).
 func (w *World) reconDrones(s int) {
 	sd := w.Sides[s]
-	for _, p := range w.Projs {
+	for _, p := range w.projsByID() {
 		if p.Side != s || p.Delay > 0 {
 			continue
 		}
@@ -286,12 +290,14 @@ func (w *World) reconDrones(s int) {
 		default:
 			continue
 		}
-		for id, b := range w.Buildings {
+		for _, b := range w.buildingsByID() {
+			id := b.ID
 			if b.Side != s && !b.Masked && dist(b.X, b.Y, p.X, p.Y) <= v {
 				w.observe(s, id, SensorOptical, m.Name)
 			}
 		}
-		for id, u := range w.Units {
+		for _, u := range w.unitsByID() {
+			id := u.ID
 			if u.Side != s && dist(u.X, u.Y, p.X, p.Y) <= v {
 				w.observe(s, id, SensorOptical, m.Name)
 			}
@@ -312,7 +318,7 @@ func (w *World) reconDrones(s int) {
 
 // rtr — пеленгация излучателей.
 func (w *World) rtr(s int) {
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.Side != s || u.State != UnitDeployed {
 			continue
 		}
@@ -320,7 +326,8 @@ func (w *World) rtr(s int) {
 		if ut.RtrKm <= 0 {
 			continue
 		}
-		for id, e := range w.Units {
+		for _, e := range w.unitsByID() {
+			id := e.ID
 			if e.Side == s || e.State != UnitDeployed {
 				continue
 			}
@@ -344,7 +351,8 @@ func (w *World) rtr(s int) {
 
 // flashes — засветка пусковых после залпа.
 func (w *World) flashes(s int) {
-	for id, u := range w.Units {
+	for _, u := range w.unitsByID() {
+		id := u.ID
 		if u.Side != s && u.FlashTill > w.Time && w.Time > u.FlashTill-w.cat.Rules.FlashMin {
 			if c := w.Sides[s].Known[id]; c == nil || w.Time-c.Seen > 5 {
 				w.observe(s, id, "flash", "засветка пуска")
@@ -370,12 +378,14 @@ func (w *World) agents(s int, dtMin float64) {
 	}
 	sd.AgentTimer = 0
 	var ids []uint32
-	for id, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
+		id := b.ID
 		if b.Side != s {
 			ids = append(ids, id)
 		}
 	}
-	for id, u := range w.Units {
+	for _, u := range w.unitsByID() {
+		id := u.ID
 		if u.Side != s {
 			ids = append(ids, id, id) // юниты интереснее
 		}

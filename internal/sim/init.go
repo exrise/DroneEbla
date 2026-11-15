@@ -115,7 +115,7 @@ func New(cat *data.Catalog, m *world.MapData, sandbox bool) *World {
 		}
 	}
 	// Довоенная разведка: стационарные объекты противника известны.
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		e := 1 - b.Side
 		w.Sides[e].Known[b.ID] = &Contact{ID: b.ID, Kind: 0, Type: b.Type, X: b.X, Y: b.Y, Seen: -1, HP: -1, Source: "довоенные данные"}
 	}
@@ -239,6 +239,7 @@ func (w *World) addUnit(typ string, side int, x, y float64) *Unit {
 		st[ut.Interceptor] -= u.Ready
 	}
 	w.Units[u.ID] = u
+	w.unitSorted = nil
 	return u
 }
 

@@ -164,7 +164,7 @@ func (w *World) calcRequirement(b *Building) float64 {
 	}
 	if bt.NeedNear != "" {
 		best := 0.0
-		for _, o := range w.Buildings {
+		for _, o := range w.buildingsByID() {
 			if o.Side == b.Side && o.Type == bt.NeedNear && dist(o.X, o.Y, b.X, b.Y) <= bt.NearKm {
 				best = math.Max(best, o.frac())
 			}
@@ -624,7 +624,7 @@ func (w *World) entryPoint(s int) (float64, float64) {
 // spawnAtBuilding — по очереди работающие здания типа want на своей территории.
 func (w *World) spawnAtBuilding(s int, want string) (float64, float64, bool) {
 	var plants []*Building
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side == s && b.Type == want && b.Operational() && w.sideOfPoint(b.X, b.Y) == s {
 			plants = append(plants, b)
 		}
@@ -674,7 +674,7 @@ func (w *World) repairs(s int, dtH float64) {
 	sd := w.Sides[s]
 	r := w.cat.Rules
 	var list []*Building
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s {
 			continue
 		}

@@ -107,7 +107,7 @@ func (w *World) palantirCenter(s int) (bool, string) {
 	def := w.cat.Sides[s].Palantir
 	sd := w.Sides[s]
 	found := false
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s || b.Type != def.Building || !b.Operational() {
 			continue
 		}
@@ -139,7 +139,8 @@ func (w *World) palSourcesAll(s int) map[string][]palSource {
 		}
 	}
 	ids := make([]uint32, 0, len(w.Buildings))
-	for id := range w.Buildings {
+	for _, b__ := range w.buildingsByID() {
+		id := b__.ID
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(a, b int) bool { return ids[a] < ids[b] })

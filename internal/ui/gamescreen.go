@@ -114,10 +114,14 @@ func (g *Game) zoomAt(k, sx, sy float64) {
 
 func (g *Game) drawGame() {
 	u := &g.ui
-	if v := g.sess.View(); v != nil {
-		g.view = v
+	t0 := time.Now()
+	v0 := g.sess.View()
+	msgs := g.sess.Messages()
+	g.perf.noteWait(time.Since(t0))
+	if v0 != nil {
+		g.view = v0
 	}
-	for _, m := range g.sess.Messages() {
+	for _, m := range msgs {
 		g.toast(m)
 	}
 	g.cam.X, g.cam.Y = leftW, topH

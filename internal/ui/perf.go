@@ -3,10 +3,12 @@ package ui
 import (
 	"fmt"
 	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
+	"sort"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -20,6 +22,35 @@ type perfStats struct {
 	updMs  float64
 	ms     runtime.MemStats
 	msAt   int
+
+	// Ожидание сессии: сколько кадр ждал представление и сообщения симуляции (её блокировку).
+	waitMax  float64   // максимум в текущем окне, мс
+	waitShow float64   // максимум за прошлую секунду (для оверлея)
+	waitAt   time.Time // начало текущего окна
+	record   bool      // копить все замеры (сценарий DRONEEBLA_PERF)
+	waits    []float64
+}
+
+// noteWait учитывает одно ожидание сессии.
+func (p *perfStats) noteWait(d time.Duration) {
+	ms := float64(d.Microseconds()) / 1000
+	p.waitMax = math.Max(p.waitMax, ms)
+	if time.Since(p.waitAt) >= time.Second {
+		p.waitShow, p.waitMax, p.waitAt = p.waitMax, 0, time.Now()
+	}
+	if p.record {
+		p.waits = append(p.waits, ms)
+	}
+}
+
+// waitSummary — медиана, 99-й процентиль и максимум накопленных ожиданий, мс.
+func (p *perfStats) waitSummary() (p50, p99, max float64) {
+	if len(p.waits) == 0 {
+		return
+	}
+	s := append([]float64(nil), p.waits...)
+	sort.Float64s(s)
+	return s[len(s)/2], s[len(s)*99/100], s[len(s)-1]
 }
 
 func ema(prev, v float64) float64 {
@@ -80,6 +111,7 @@ func (g *Game) drawPerf() {
 		fmt.Sprintf("куча Go %d МБ  выделено у ОС %d МБ  сборок мусора %d", ms.HeapAlloc>>20, ms.Sys>>20, ms.NumGC),
 		fmt.Sprintf("примитивов за кадр: прямоуг. %d+%d, линий %d, колец %d, кругов %d, треуг. %d, строк текста %d (%d симв.)", callStats.rect, callStats.stroke, callStats.line, callStats.circle, callStats.disc, callStats.tri, callStats.text, callStats.glyphs),
 		fmt.Sprintf("шрифтов в кэше %d+%d  плиток карты %d", len(faces), len(boldFaces), g.rend.tiles.count()),
+		fmt.Sprintf("ожидание симуляции до %.1f мс за секунду", g.perf.waitShow),
 	}
 	var di ebiten.DebugInfo
 	ebiten.ReadDebugInfo(&di)

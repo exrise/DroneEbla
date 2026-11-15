@@ -411,6 +411,21 @@ func (g *Game) autoPerf() {
 		}
 		if a.frame-a.mark == 400 {
 			report("партия, 400 кадров")
+			// Нагрузка: одиночная игра с ИИ во время войны на скорости ×8 — кадр не должен ждать симуляцию.
+			g.sess.Close()
+			h := netplay.NewSolo(sim.New(g.cat, g.m, true), 0)
+			g.startGame(h)
+			h.Advance(0, func(w *sim.World) { ai.New(g.cat, 0).Place(w) })
+			h.Advance(g.cat.Rules.PrepMinutes+600, nil)
+			h.Send(sim.Command{Kind: sim.CmdSpeed, Int: 5})
+			g.perf.record, g.perf.waits = true, nil
+			a.mark, a.step = a.frame, 3
+		}
+	case 3:
+		if a.frame-a.mark == 600 {
+			p50, p99, mx := g.perf.waitSummary()
+			fmt.Printf("нагрузка (одиночная, война, ×8), 600 кадров: ожидание симуляции p50 %.2f мс, p99 %.2f мс, макс %.2f мс; кадр %.1f мс, update %.1f мс\n",
+				p50, p99, mx, g.perf.drawMs, g.perf.updMs)
 			os.Exit(0)
 		}
 	}

@@ -239,6 +239,7 @@ func (w *World) Strike(s int, p StrikePlan) string {
 			Delay: p.Delay + float64(k)*gap, Source: p.Source, Group: group,
 		}
 		w.Projs[pr.ID] = pr
+		w.projSorted = nil
 	}
 	if u, ok := w.Units[p.Source]; ok {
 		ut := w.cat.UnitByID[u.Type]
@@ -265,7 +266,7 @@ func (w *World) Strike(s int, p StrikePlan) string {
 func (w *World) buildingNear(x, y, r float64) *Building {
 	var best *Building
 	bd := r
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if d := dist(b.X, b.Y, x, y); d <= bd {
 			bd, best = d, b
 		}
@@ -275,7 +276,8 @@ func (w *World) buildingNear(x, y, r float64) *Building {
 
 // projectiles двигает боеприпасы.
 func (w *World) projectiles(dtMin float64) {
-	for id, p := range w.Projs {
+	for _, p := range w.projsByID() {
+		id := p.ID
 		if p.Delay > 0 {
 			p.Delay -= dtMin
 			if p.Delay > 0 {
@@ -312,19 +314,19 @@ func (w *World) projectiles(dtMin float64) {
 				continue
 			}
 			w.Sides[p.Side].Stocks[p.Munition]++
-			delete(w.Projs, id)
+			w.delProj(id)
 			continue
 		}
 		w.impact(p, m)
 		w.groupDone(p.Group, true)
-		delete(w.Projs, id)
+		w.delProj(id)
 	}
 }
 
 // rebAt — сила РЭБ противника стороны s в точке.
 func (w *World) rebAt(s int, x, y float64) float64 {
 	best := 0.0
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.Side == s || u.State != UnitDeployed {
 			continue
 		}
@@ -355,7 +357,7 @@ func (w *World) impact(p *Projectile, m *data.MunitionType) {
 		return
 	}
 	hit := false
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side == p.Side {
 			continue
 		}
@@ -390,7 +392,8 @@ func (w *World) impact(p *Projectile, m *data.MunitionType) {
 		w.raidHit(b, m.Name, b.frac(), out)
 		w.LogAt(b.Side, 0, fmt.Sprintf("Попадание (%s): %s — %.0f%%", m.Name, b.Name, b.frac()*100), b.X, b.Y)
 	}
-	for id, u := range w.Units {
+	for _, u := range w.unitsByID() {
+		id := u.ID
 		if u.Side == p.Side || dist(u.X, u.Y, p.X, p.Y) > m.BlastKm+0.3 {
 			continue
 		}
@@ -399,7 +402,7 @@ func (w *World) impact(p *Projectile, m *data.MunitionType) {
 		ut := w.cat.UnitByID[u.Type]
 		if u.HP <= 0 {
 			w.LogAt(u.Side, 2, "Уничтожен: "+ut.Name, u.X, u.Y)
-			delete(w.Units, id)
+			w.delUnit(id)
 			w.sens.valid = false
 		} else {
 			w.LogAt(u.Side, 1, "Повреждён: "+ut.Name, u.X, u.Y)

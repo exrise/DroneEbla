@@ -349,7 +349,7 @@ func (w *World) CanBuild(s int, typ string, x, y float64) string {
 	}
 	if bt.NeedNear != "" {
 		found := false
-		for _, o := range w.Buildings {
+		for _, o := range w.buildingsByID() {
 			if o.Side == s && o.Type == bt.NeedNear && o.frac() > 0 && dist(o.X, o.Y, x, y) <= bt.NearKm {
 				found = true
 				break

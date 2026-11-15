@@ -101,7 +101,7 @@ func (w *World) airDefense(dtMin float64) {
 			w.addBonus(e.Side, "ad", w.cat.Rules.ExperiencePoints)
 			w.downed(e.Side, p, m.Name)
 			w.groupDone(p.Group, false)
-			delete(w.Projs, p.ID)
+			w.delProj(p.ID)
 			w.closeShotsAt(p.ID, p.X, p.Y)
 		}
 	}
@@ -109,7 +109,7 @@ func (w *World) airDefense(dtMin float64) {
 
 	// Видимые цели для каждой стороны.
 	var tracks [2][]*Projectile
-	for _, p := range w.Projs {
+	for _, p := range w.projsByID() {
 		if p.Delay > 0 {
 			continue
 		}
@@ -190,7 +190,8 @@ func (w *World) airDefense(dtMin float64) {
 // не находятся в зоне поражения вражеской ПВО.
 func (w *World) fighterIntercepts(tracks [2][]*Projectile) {
 	ids := make([]uint32, 0, 16)
-	for id, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
+		id := b.ID
 		if bt := w.cat.BuildingByID[b.Type]; bt.Intercept != nil && b.Aircraft["fighter"] >= 1 {
 			ids = append(ids, id)
 		}
@@ -243,7 +244,7 @@ func (w *World) fighterIntercepts(tracks [2][]*Projectile) {
 
 // underEnemyAD — аэродром в зоне поражения развёрнутого вражеского ПВО.
 func (w *World) underEnemyAD(b *Building) bool {
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.Side == b.Side || u.State != UnitDeployed {
 			continue
 		}
@@ -282,18 +283,6 @@ func sortedUnits(m map[uint32]*Unit) []*Unit {
 	return out
 }
 
-// buildingsByID — здания в порядке ID: расчёты экономики не должны зависеть от случайного порядка обхода карты.
-func (w *World) buildingsByID() []*Building {
-	if len(w.bldSorted) != len(w.Buildings) {
-		w.bldSorted = w.bldSorted[:0]
-		for _, b := range w.Buildings {
-			w.bldSorted = append(w.bldSorted, b)
-		}
-		sort.Slice(w.bldSorted, func(a, b int) bool { return w.bldSorted[a].ID < w.bldSorted[b].ID })
-	}
-	return w.bldSorted
-}
-
 // sensorCell — размер ячейки сетки наблюдательных постов, км.
 const sensorCell = 25.0
 
@@ -316,7 +305,7 @@ func (w *World) sensors() *sensorIndex {
 	for s := 0; s < 2; s++ {
 		idx.posts[s] = map[[2]int][]Pt{}
 	}
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.State != UnitDeployed {
 			continue
 		}
@@ -328,7 +317,7 @@ func (w *World) sensors() *sensorIndex {
 		k := [2]int{int(math.Floor(x / sensorCell)), int(math.Floor(y / sensorCell))}
 		idx.posts[s][k] = append(idx.posts[s][k], Pt{x, y})
 	}
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		add(b.Side, b.X, b.Y)
 	}
 	for i, ci := range w.cityAt {

@@ -12,7 +12,7 @@ import (
 // не меньше rules.low_interceptor и не меньше четырёх магазинов самого заряженного комплекса.
 func (w *World) lowThresholds(s int) map[string]float64 {
 	out := map[string]float64{}
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.Side != s {
 			continue
 		}
@@ -42,7 +42,7 @@ func (w *World) interceptorStocks(s int) {
 		m := w.cat.MunitionByID[id]
 		stock := sd.Stocks[id]
 		units := 0
-		for _, u := range w.Units {
+		for _, u := range w.unitsByID() {
 			if u.Side == s && w.cat.UnitByID[u.Type].Interceptor == id {
 				units++
 			}
@@ -119,7 +119,7 @@ func (w *World) sell(s int, item string, count int) string {
 // heavyAD — сколько у стороны комплексов тяжёлой ПВО (дорогие зенитные комплексы с ракетами).
 func (w *World) heavyAD(s int) int {
 	n := 0
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.Side != s {
 			continue
 		}

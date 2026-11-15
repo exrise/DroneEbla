@@ -121,13 +121,13 @@ func Load(path string, cat *data.Catalog, m *world.MapData) (*World, error) {
 	}
 	for id, b := range w.Buildings {
 		if cat.BuildingByID[b.Type] == nil {
-			delete(w.Buildings, id) // например, макеты из старых версий
+			w.delBuilding(id) // например, макеты из старых версий
 			w.bldSorted = nil
 		}
 	}
 	for id, u := range w.Units {
 		if cat.UnitByID[u.Type] == nil {
-			delete(w.Units, id) // тип исчез из данных
+			w.delUnit(id) // тип исчез из данных
 		}
 	}
 	for _, sd := range w.Sides {
