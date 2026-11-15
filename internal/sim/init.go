@@ -158,6 +158,7 @@ func (w *World) Attach(cat *data.Catalog, m *world.MapData) {
 			w.kyiv = i
 		}
 	}
+	w.cityTiles = sortedKeys(w.cityAt)
 	for s := 0; s < 2; s++ {
 		w.visible[s] = make([]bool, len(m.Initial))
 	}

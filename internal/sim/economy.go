@@ -34,7 +34,8 @@ func (w *World) updatePower() {
 				capT[b.Region] += bt.Transfer * b.frac()
 			}
 		}
-		for i, ci := range w.cityAt {
+		for _, i := range w.cityTiles {
+			ci := w.cityAt[i]
 			if w.OwnerSide(i) != s {
 				continue
 			}
@@ -50,7 +51,8 @@ func (w *World) updatePower() {
 		fr := regionFractions(gen, use, capT)
 		totalGen, totalUse := 0.0, 0.0
 		blackPop, allPop := 0.0, 0.0
-		for k, f := range fr {
+		for _, k := range sortedKeys(fr) {
+			f := fr[k]
 			totalGen += gen[k]
 			totalUse += use[k]
 			sd.RegionPower[k] = f
@@ -80,7 +82,7 @@ func regionFractions(gen, use, capT map[int]float64) map[int]float64 {
 		regions[k] = true
 	}
 	pool, demand := 0.0, 0.0
-	for k := range regions {
+	for _, k := range sortedKeys(regions) {
 		bal := gen[k] - use[k]
 		if bal > 0 {
 			pool += math.Min(bal, capT[k]+baseTransfer)
@@ -227,7 +229,8 @@ func (w *World) economy(dtH float64) {
 		// Доходы: база, города, экспорт.
 		income := def.BaseIncome
 		cityTax, tradeTax := 0.0, 0.0
-		for i, ci := range w.cityAt {
+		for _, i := range w.cityTiles {
+			ci := w.cityAt[i]
 			if w.OwnerSide(i) != s {
 				continue
 			}

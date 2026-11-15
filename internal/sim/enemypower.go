@@ -30,7 +30,7 @@ func (w *World) estimateEnemyPower(s int) (regs []EnemyRegionPower, gen, use flo
 			oldest[reg] = seen
 		}
 	}
-	for _, c := range sd.Known {
+	for _, c := range knownByID(sd) {
 		if c.Kind != 0 || c.Type == "" {
 			continue
 		}
@@ -61,7 +61,8 @@ func (w *World) estimateEnemyPower(s int) (regs []EnemyRegionPower, gen, use flo
 		}
 		touch(reg, c.Seen)
 	}
-	for i, ci := range w.cityAt {
+	for _, i := range w.cityTiles {
+		ci := w.cityAt[i]
 		if w.OwnerSide(i) != 1-s {
 			continue
 		}
@@ -72,7 +73,8 @@ func (w *World) estimateEnemyPower(s int) (regs []EnemyRegionPower, gen, use flo
 		useM[reg] += float64(w.m.Cities[ci].Pop) / 100000 * r.PowerPerCity
 	}
 	fr := regionFractions(genM, useM, capM)
-	for reg, f := range fr {
+	for _, reg := range sortedKeys(fr) {
+		f := fr[reg]
 		if genM[reg] == 0 && useM[reg] == 0 {
 			continue
 		}

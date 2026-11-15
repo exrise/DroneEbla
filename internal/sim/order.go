@@ -71,6 +71,16 @@ func (w *World) delBuilding(id uint32) {
 	w.bldSorted = nil
 }
 
+// knownByID — разведданные стороны в порядке номеров (без кэша: контакты меняются каждый шаг).
+func knownByID(sd *Side) []*Contact {
+	s := make([]*Contact, 0, len(sd.Known))
+	for _, c := range sd.Known {
+		s = append(s, c)
+	}
+	slices.SortFunc(s, func(a, b *Contact) int { return cmp.Compare(a.ID, b.ID) })
+	return s
+}
+
 // sortedKeys — ключи карты по возрастанию.
 func sortedKeys[K cmp.Ordered, V any](m map[K]V) []K {
 	keys := make([]K, 0, len(m))

@@ -200,7 +200,8 @@ func (w *World) front(dtMin float64) {
 				}
 			})
 		}
-		for j, ratio := range best {
+		for _, j := range sortedKeys(best) { // порядок захватов влияет на исход
+			ratio := best[j]
 			if ratio <= thr {
 				continue
 			}

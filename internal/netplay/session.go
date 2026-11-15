@@ -301,8 +301,7 @@ type player struct {
 	side    int // -1 — не выбрана
 	sending bool
 	lastEv  uint64
-	layers  [4]uint32 // контрольные суммы слоёв карты, отправленных игроку в последний раз
-	hasSent bool
+	layers  layerMemo // слои карты, отправленные игроку в последний раз
 	asm     assembler // собираемые голосовые комментарии
 }
 
@@ -810,7 +809,7 @@ func (h *Host) collectViews() []outView {
 				}
 			}
 			// Скоростью и паузой управляет хост: клиент видит их, но не меняет.
-			stripSameLayers(&vv, &p.layers, &p.hasSent)
+			stripSameLayers(&vv, &p.layers)
 			vv.TimeLocked = true
 			vv.MySpeed = vv.Speed
 			vv.Pausing = vv.Paused
@@ -1330,17 +1329,35 @@ func (h *Host) Advance(minutes float64, f func(w *sim.World)) {
 	h.view = nil
 }
 
+// layerMemo — что из слоёв карты уже отправлено игроку: контрольные суммы и сами срезы.
+type layerMemo struct {
+	sums [4]uint32
+	ptrs [4]*uint8 // начало отправленного среза: симуляция не меняет опубликованные слои, тот же срез — тот же слой
+	sent bool
+}
+
 // stripSameLayers убирает из представления слои карты, не изменившиеся с прошлой отправки этому игроку.
-func stripSameLayers(v *sim.View, last *[4]uint32, hasSent *bool) {
-	sums := [4]uint32{crc32.ChecksumIEEE(v.Owner), crc32.ChecksumIEEE(v.Fog), crc32.ChecksumIEEE(v.Fort), crc32.ChecksumIEEE(v.Pressure)}
-	if *hasSent {
-		layers := [4]*[]uint8{&v.Owner, &v.Fog, &v.Fort, &v.Pressure}
-		for i := range layers {
-			if sums[i] == last[i] {
-				v.SameLayers |= 1 << i
-				*layers[i] = nil
-			}
+// Симуляция отдаёт прежний срез, если слой не менялся, — тогда хватает сравнения указателей, без CRC.
+func stripSameLayers(v *sim.View, m *layerMemo) {
+	layers := [4]*[]uint8{&v.Owner, &v.Fog, &v.Fort, &v.Pressure}
+	for i, l := range layers {
+		var p *uint8
+		if len(*l) > 0 {
+			p = &(*l)[0]
+		}
+		same := false
+		if m.sent && p != nil && p == m.ptrs[i] {
+			same = true
+		} else {
+			sum := crc32.ChecksumIEEE(*l)
+			same = m.sent && sum == m.sums[i]
+			m.sums[i] = sum
+		}
+		m.ptrs[i] = p
+		if same {
+			v.SameLayers |= 1 << i
+			*l = nil
 		}
 	}
-	*last, *hasSent = sums, true
+	m.sent = true
 }

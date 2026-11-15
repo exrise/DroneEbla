@@ -70,7 +70,7 @@ func RouteAround(zones []Zone, sx, sy, tx, ty float64) []Pt {
 // KnownADZones — зоны известной стороне s ПВО противника (разведка не старше 12 часов).
 func (w *World) KnownADZones(s int) []Zone {
 	var out []Zone
-	for _, c := range w.Sides[s].Known {
+	for _, c := range knownByID(w.Sides[s]) {
 		if c.Kind != 1 || c.Type == "" || c.Seen < 0 || w.Time-c.Seen > 720 {
 			continue
 		}

@@ -639,7 +639,8 @@ func (w *World) waterNear(x, y, km float64) bool {
 
 // cityNear — есть ли в радиусе km свой город с населением не меньше city_min_pop.
 func (w *World) cityNear(s int, x, y, km float64) bool {
-	for i, ci := range w.cityAt {
+	for _, i := range w.cityTiles {
+		ci := w.cityAt[i]
 		c := w.m.Cities[ci]
 		if c.Pop >= w.cat.Rules.CityMinPop && w.OwnerSide(i) == s && dist(c.X, c.Y, x, y) <= km {
 			return true

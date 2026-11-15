@@ -320,7 +320,8 @@ func (w *World) sensors() *sensorIndex {
 	for _, b := range w.buildingsByID() {
 		add(b.Side, b.X, b.Y)
 	}
-	for i, ci := range w.cityAt {
+	for _, i := range w.cityTiles {
+		ci := w.cityAt[i]
 		if s := w.OwnerSide(i); s >= 0 {
 			c := w.m.Cities[ci]
 			add(s, c.X, c.Y)

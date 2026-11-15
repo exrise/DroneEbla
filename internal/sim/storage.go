@@ -87,8 +87,9 @@ func (w *World) munSize(id string) float64 {
 // ArsenalUsed — занято в арсенале стороны.
 func (w *World) ArsenalUsed(s int) float64 {
 	used := 0.0
-	for id, n := range w.Sides[s].Stocks {
-		used += n * w.munSize(id)
+	st := w.Sides[s].Stocks
+	for _, id := range sortedKeys(st) {
+		used += st[id] * w.munSize(id)
 	}
 	return used
 }

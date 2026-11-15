@@ -368,7 +368,10 @@ type World struct {
 	depots      [5][]int // тайлы месторождений по типам
 	kyiv        int      // тайл Киева
 	cityAt      map[int]int
-	frontT      [2][]int // фронтовые тайлы по сторонам (кэш)
+	cityTiles   []int         // ключи cityAt по возрастанию (порядок обхода городов)
+	layerBuf    [2][4][]uint8 // рабочие буферы слоёв представления по сторонам (view.go: viewLayers)
+	layerPub    [2][4][]uint8 // последние опубликованные слои: неизменяемы, делятся между представлениями
+	frontT      [2][]int      // фронтовые тайлы по сторонам (кэш)
 	visible     [2][]bool
 	reqCache    map[uint32]float64
 	sens        sensorIndex

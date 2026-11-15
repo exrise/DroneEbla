@@ -148,7 +148,13 @@ func (a *AI) economy(w *sim.World, v *sim.View) {
 
 	// Излишки топлива и стали (умный режим): продаём за деньги, пока не остался разумный запас.
 	if c.Smart {
-		for k, above := range c.SellAbove {
+		keys := make([]string, 0, len(c.SellAbove))
+		for k := range c.SellAbove {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys) // приказы продажи — в одном и том же порядке
+		for _, k := range keys {
+			above := c.SellAbove[k]
 			for i, rk := range data.ResKeys {
 				if rk == k && v.Res[i] > above {
 					a.cmd(w, sim.Command{Kind: sim.CmdSell, Item: "res:" + k})

@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"bytes"
 	"sort"
 
 	"github.com/exrise/droneebla/internal/data"
@@ -212,7 +213,7 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 		v.Contacts = append(v.Contacts, *c)
 	}
 	sort.Slice(v.Contacts, func(a, b int) bool { return v.Contacts[a].ID < v.Contacts[b].ID })
-	for _, p := range w.Projs {
+	for _, p := range w.projsByID() {
 		if p.Delay > 0 && p.Side != s {
 			continue
 		}
@@ -241,33 +242,59 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 			v.Events = append(v.Events, e)
 		}
 	}
-	n := len(w.Owner)
-	v.Owner = append([]uint8{}, w.Owner...)
-	v.Fog = make([]uint8, n)
-	v.Fort = make([]uint8, n)
-	v.Pressure = make([]uint8, n)
-	for i := 0; i < n; i++ {
-		age := w.Time - float64(sd.SeenAt[i])
-		switch {
-		case w.visible[s][i] || age < 3:
-			v.Fog[i] = 2
-		case age < 360:
-			v.Fog[i] = 1
-		}
-		if w.OwnerSide(i) == s {
-			v.Fort[i] = w.Fort[i]
-		}
-		if p := w.Pressure[i]; p > 0 {
-			v.Pressure[i] = uint8(clamp(float64(p)*255, 0, 255))
-		}
-	}
+	v.Owner, v.Fog, v.Fort, v.Pressure = w.viewLayers(s)
 	v.Captures = append([]Capture{}, w.Captures...)
-	for i := range w.FortJobs {
+	for _, i := range sortedKeys(w.FortJobs) {
 		if w.OwnerSide(i) == s {
 			v.FortJobs = append(v.FortJobs, i)
 		}
 	}
 	return v
+}
+
+// viewLayers — слои карты для представления стороны s: владение, туман, укрепления, давление фронта.
+// Слои собираются в рабочий буфер стороны; если слой не изменился с прошлого раза, в представление идёт
+// прежний срез. Опубликованные срезы никто не меняет (интерфейс и сеть только читают), поэтому их можно
+// делить между представлениями: так не выделяется ~4 слоя размером с карту на каждое представление, а сеть
+// по совпадению указателей сразу видит, что слой не изменился.
+func (w *World) viewLayers(s int) (owner, fog, fort, pressure []uint8) {
+	n := len(w.Owner)
+	buf := &w.layerBuf[s]
+	for k := range buf {
+		if len(buf[k]) != n {
+			buf[k] = make([]uint8, n)
+		}
+	}
+	copy(buf[0], w.Owner)
+	sd := w.Sides[s]
+	vis := w.visible[s]
+	fogB, fortB, presB := buf[1], buf[2], buf[3]
+	for i := 0; i < n; i++ {
+		age := w.Time - float64(sd.SeenAt[i])
+		switch {
+		case vis[i] || age < 3:
+			fogB[i] = 2
+		case age < 360:
+			fogB[i] = 1
+		default:
+			fogB[i] = 0
+		}
+		fortB[i] = 0
+		if w.OwnerSide(i) == s {
+			fortB[i] = w.Fort[i]
+		}
+		presB[i] = 0
+		if p := w.Pressure[i]; p > 0 {
+			presB[i] = uint8(clamp(float64(p)*255, 0, 255))
+		}
+	}
+	pub := &w.layerPub[s]
+	for k := range pub {
+		if !bytes.Equal(pub[k], buf[k]) {
+			pub[k] = bytes.Clone(buf[k])
+		}
+	}
+	return pub[0], pub[1], pub[2], pub[3]
 }
 
 func copyMap(m map[string]float64) map[string]float64 {

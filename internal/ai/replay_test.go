@@ -16,10 +16,15 @@ import (
 // Одинаковое зерно мира и ботов даёт одинаковую партию: порядок обхода не зависит от случайного
 // порядка ключей map, поэтому баг из журнала можно воспроизвести, а настройки ботов честно сравнить.
 func TestDeterministicReplay(t *testing.T) {
-	t.Skip("в работе: партии ещё расходятся (этап 4 не закончен) — снять пропуск, когда обход станет детерминированным")
-	const hours = 30
+	if testing.Short() {
+		t.Skip("долгий прогон партии")
+	}
+	const hours = 48
 	a := replayDigests(t, hours)
 	b := replayDigests(t, hours)
+	if len(a) != len(b) {
+		t.Fatalf("партии разной длины: %d и %d часов", len(a), len(b))
+	}
 	for h := range a {
 		if a[h] != b[h] {
 			t.Fatalf("партии разошлись на %d-м игровом часе", h+1)
@@ -40,14 +45,20 @@ func replayDigests(t *testing.T, hours int) []string {
 		bots[s].Place(w)
 	}
 	var out []string
+	strikes := false
 	for k := 1; k <= hours*60 && w.Winner < 0; k++ {
 		w.Step(1)
 		for s := range bots {
 			bots[s].Tick(w)
 		}
+		strikes = strikes || len(w.Projs) > 0
 		if k%60 == 0 {
 			out = append(out, worldDigest(w))
 		}
+	}
+	// Проверка имеет смысл, только если партия дошла до войны: удары, перехваты, фронт.
+	if w.Time < w.PrepEnd+12*60 || !strikes {
+		t.Fatalf("прогон не дошёл до войны: время %.0f мин, конец подготовки %.0f, удары %v", w.Time, w.PrepEnd, strikes)
 	}
 	return out
 }
