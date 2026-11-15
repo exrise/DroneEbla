@@ -14,6 +14,7 @@ import (
 
 	"github.com/exrise/droneebla/internal/fsutil"
 	"github.com/exrise/droneebla/internal/netplay"
+	"github.com/exrise/droneebla/internal/sim"
 )
 
 // Settings — настройки экрана; лежат в settings.json рядом с игрой.
@@ -494,9 +495,30 @@ func (u *UI) freezeInput() input {
 	return saved
 }
 
-func (g *Game) toggleGameMenu() {
-	g.menuOpen = !g.menuOpen
-	g.menuPage = 0
+func (g *Game) toggleGameMenu() { g.setGameMenu(!g.menuOpen) }
+
+// setGameMenu открывает или закрывает меню. В одиночной игре и песочнице открытое меню ставит игру на паузу, а при
+// закрытии снимает её, если до этого паузы не было; в сетевой игре время не останавливается.
+func (g *Game) setGameMenu(open bool) {
+	if open == g.menuOpen {
+		return
+	}
+	g.menuOpen, g.menuPage = open, 0
+	if g.sess == nil {
+		g.menuPaused = false
+		return
+	}
+	if open {
+		if g.sess.Sandbox() && g.view != nil && !g.view.Pausing && !g.view.TimeLocked {
+			g.sess.Send(sim.Command{Kind: sim.CmdPause, Int: 1})
+			g.menuPaused = true
+		}
+		return
+	}
+	if g.menuPaused {
+		g.menuPaused = false
+		g.sess.Send(sim.Command{Kind: sim.CmdPause, Int: 0})
+	}
 }
 
 // drawGameMenu рисует окно меню поверх партии.
@@ -539,7 +561,7 @@ func (g *Game) drawGameMenu() {
 		return
 	}
 	if u.Button(cx-bw/2, y, bw, 42, "Продолжить (Esc)") {
-		g.menuOpen = false
+		g.setGameMenu(false)
 	}
 	y += 50
 	if u.Button(cx-bw/2, y, bw, 42, "Настройки") {

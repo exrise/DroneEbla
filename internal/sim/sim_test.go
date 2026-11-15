@@ -2174,11 +2174,14 @@ func TestFireMode(t *testing.T) {
 		t.Fatal("режим 2 — только баллистика")
 	}
 	var ad *Unit
-	for _, u := range w.Units {
-		if u.Side == data.UA && w.cat.UnitByID[u.Type].Kind == "ad" {
+	for _, u := range w.unitsByID() { // режим «только баллистика» доступен лишь комплексам, способным её сбивать
+		if ut := w.cat.UnitByID[u.Type]; u.Side == data.UA && ut.Kind == "ad" && ut.PkHigh > 0 {
 			ad = u
 			break
 		}
+	}
+	if ad == nil {
+		t.Fatal("нет комплекса ПВО, способного сбивать баллистику")
 	}
 	if e := w.Apply(Command{Kind: CmdFireMode, Side: data.UA, ID: ad.ID, Int: 2}); e != "" || ad.Fire != 2 {
 		t.Fatalf("команда режима огня: %q, режим %d", e, ad.Fire)

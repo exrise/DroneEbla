@@ -338,13 +338,13 @@ func (g *Game) autoSettings(screen *ebiten.Image) {
 		g.startGame(netplay.NewSandbox(sim.New(g.cat, g.m, true), 0))
 	case 14:
 		g.save(screen, "c4_game_100")
-		g.menuOpen = true
+		g.setGameMenu(true)
 	case 17:
 		g.save(screen, "c5_gamemenu")
 		g.menuPage = 1
 	case 20:
 		g.save(screen, "c6_gamemenu_settings")
-		g.menuOpen = false
+		g.setGameMenu(false)
 		g.setScale(0.75)
 	case 24:
 		g.save(screen, "c7_game_75")

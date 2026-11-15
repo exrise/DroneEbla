@@ -128,11 +128,11 @@ func (g *Game) drawPalantirSuggest() {
 		ry := py + i*66
 		sel := g.pal.sel == i+1
 		if u.on {
-			fill := pillNormal
+			rim, strong := color.RGBA{255, 255, 255, 60}, float32(0)
 			if sel {
-				fill = pillOn
+				rim, strong = color.RGBA{120, 170, 255, 160}, 1
 			}
-			u.pill(float32(px-4), float32(ry-3), float32(pw+8), 62, 14, fill, 0.5, [3]float32{1, 1, 1}, 1)
+			u.card(float64(px-4), float64(ry-3), float64(pw+8), 62, rim, strong)
 		} else {
 			bg := color.RGBA{30, 35, 42, 255}
 			if sel {

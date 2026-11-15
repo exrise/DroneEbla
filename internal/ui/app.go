@@ -93,9 +93,11 @@ type Game struct {
 	layoutN        int
 	renderScale    float64 // физических пикселей на логическую единицу интерфейса
 	perf           perfStats
-	menuOpen       bool // окно меню в партии
-	menuPage       int  // 0 — меню, 1 — настройки, 2 — подтверждение выхода
-	techOpen       bool // открыто окно исследований
+	menuOpen       bool          // окно меню в партии
+	menuPaused     bool          // меню поставило игру на паузу (снять при закрытии)
+	leftLayer      *ebiten.Image // прозрачный слой содержимого левой панели (затухание у кромок)
+	menuPage       int           // 0 — меню, 1 — настройки, 2 — подтверждение выхода
+	techOpen       bool          // открыто окно исследований
 	scroll         map[string]float64
 	sel            Selection
 	mode           int

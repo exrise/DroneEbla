@@ -37,7 +37,7 @@ func (g *Game) gameKeys() {
 	}
 	if g.menuOpen {
 		if inpututil.IsKeyJustPressed(ebiten.KeyEscape) {
-			g.menuOpen = false
+			g.setGameMenu(false)
 		}
 		return
 	}
@@ -214,7 +214,7 @@ func (g *Game) leaveGame() {
 	}
 	g.sess = nil
 	g.view = nil
-	g.menuOpen, g.menuPage = false, 0
+	g.menuOpen, g.menuPage, g.menuPaused = false, 0, false
 	g.scene = sceneMenu
 }
 

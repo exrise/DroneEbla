@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hajimehoshi/ebiten/v2"
+
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/sim"
 )
@@ -53,7 +55,17 @@ func (g *Game) drawLeftPanel() {
 		sc = 0
 	}
 	old := u.screen
+	// Содержимое рисуется на прозрачном слое, чтобы мягко погасить его у кромок прокрутки.
+	layer := g.leftLayerFor(old)
+	var subRect image.Rectangle
+	if layer != nil {
+		u.screen = layer
+	}
 	u.screen = u.sub(area.Min.X, area.Min.Y, area.Dx(), area.Dy())
+	subRect = u.screen.Bounds()
+	if layer != nil {
+		u.screen.Clear()
+	}
 	u.clip = area
 	y0 := float64(top+8) - sc
 	var bottom int
@@ -83,6 +95,59 @@ func (g *Game) drawLeftPanel() {
 	content := float64(bottom) + sc - float64(top+8)
 	maxSc := math.Max(0, content-float64(area.Dy())+30)
 	g.scroll[key] = math.Min(sc, maxSc)
+	if layer != nil {
+		compositeFaded(old, layer, subRect, int(math.Round(16*rs)), g.scroll[key] > 0, g.scroll[key] < maxSc-1)
+	}
+}
+
+// leftLayerFor возвращает прозрачный слой размером с кадр для содержимого левой панели (nil — слой недоступен).
+func (g *Game) leftLayerFor(screen *ebiten.Image) *ebiten.Image {
+	b := screen.Bounds()
+	if b.Min != (image.Point{}) || b.Dx() < 8 || b.Dy() < 8 {
+		return nil
+	}
+	if g.leftLayer == nil || g.leftLayer.Bounds().Dx() != b.Dx() || g.leftLayer.Bounds().Dy() != b.Dy() {
+		g.leftLayer = ebiten.NewImage(b.Dx(), b.Dy())
+	}
+	return g.leftLayer
+}
+
+// compositeFaded накладывает область r слоя src на dst; у верхней и нижней кромок (по fade пикселей) прозрачность
+// плавно растёт к краю, если там есть спрятанное содержимое (top, bottom).
+func compositeFaded(dst, src *ebiten.Image, r image.Rectangle, fade int, top, bottom bool) {
+	if r.Empty() {
+		return
+	}
+	fade = max(0, min(fade, r.Dy()/2))
+	mid := r
+	if top {
+		mid.Min.Y += fade
+	}
+	if bottom {
+		mid.Max.Y -= fade
+	}
+	if !mid.Empty() {
+		op := &ebiten.DrawImageOptions{}
+		op.GeoM.Translate(float64(mid.Min.X), float64(mid.Min.Y))
+		dst.DrawImage(src.SubImage(mid).(*ebiten.Image), op)
+	}
+	strip := func(y int, a float64) {
+		row := image.Rect(r.Min.X, y, r.Max.X, y+1)
+		op := &ebiten.DrawImageOptions{}
+		op.GeoM.Translate(float64(row.Min.X), float64(row.Min.Y))
+		op.ColorScale.ScaleAlpha(float32(a))
+		dst.DrawImage(src.SubImage(row).(*ebiten.Image), op)
+	}
+	for i := 0; i < fade; i++ {
+		a := (float64(i) + 0.5) / float64(fade)
+		a *= a // квадратичный спад мягче на кромке
+		if top {
+			strip(r.Min.Y+i, a)
+		}
+		if bottom {
+			strip(r.Max.Y-1-i, a)
+		}
+	}
 }
 
 func (g *Game) header(s string, x, y int) int {
@@ -832,7 +897,7 @@ func (g *Game) tabImport(x, y, w int) int {
 		}
 		have := v.Res[idx]
 		room := math.Max(0, have-g.cat.Rules.SellKeepMin)
-		drawText(u.screen, fmt.Sprintf("%s: %.0f (можно продать %.0f по %s за единицу)", data.ResNames[idx], have, room, g.money(rate)), float64(x), float64(y), 13, colText, 0)
+		drawText(u.screen, fitText(fmt.Sprintf("%s: %.0f (можно продать %.0f по %s за ед.)", data.ResNames[idx], have, room, g.money(rate)), 13, float64(w)), float64(x), float64(y), 13, colText, 0)
 		y += 20
 		bx := x
 		for _, n := range []int{500, 2000, 0} {
