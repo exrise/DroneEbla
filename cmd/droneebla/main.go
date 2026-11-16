@@ -2,7 +2,11 @@
 package main
 
 import (
+	"bytes"
+	_ "embed"
 	"fmt"
+	"image"
+	"image/png"
 	"log"
 	"os"
 	"path/filepath"
@@ -18,6 +22,9 @@ import (
 	"github.com/exrise/droneebla/internal/version"
 	"github.com/exrise/droneebla/internal/world"
 )
+
+//go:embed icon.png
+var iconPNG []byte
 
 func main() {
 	defer func() {
@@ -59,6 +66,9 @@ func main() {
 		fatal("Ошибка карты: " + err.Error())
 	}
 	ebiten.SetWindowTitle("Attrition — война на истощение")
+	if icon, err := png.Decode(bytes.NewReader(iconPNG)); err == nil {
+		ebiten.SetWindowIcon([]image.Image{icon})
+	}
 	settingsPath := filepath.Join(dir, "settings.json")
 	st := ui.LoadSettings(settingsPath)
 	netplay.KeepLogs = st.KeepLogs
