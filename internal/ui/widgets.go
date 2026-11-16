@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"math"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -33,6 +34,7 @@ var (
 	colButtonHi  = color.RGBA{72, 84, 100, 255}
 	colButtonOn  = color.RGBA{64, 100, 150, 255}
 	colButtonOff = color.RGBA{40, 44, 50, 255}
+	colButtonPrs = color.RGBA{46, 76, 118, 255} // зажата или только что нажата
 	colRU        = color.RGBA{192, 57, 43, 255}
 	colUA        = color.RGBA{46, 90, 172, 255}
 	colMapText   = color.RGBA{40, 36, 30, 255}
@@ -133,7 +135,22 @@ type UI struct {
 	drag    string          // какой ползунок сейчас тянут
 	rowSize float64         // общий кегль подписей ряда кнопок (0 — каждая кнопка подбирает свой)
 	fx      *glassFX
+
+	// Нажатая кнопка: короткая вспышка после клика (прямоугольник и тик клика).
+	flashR image.Rectangle
+	flashT int
+	// Подсказки показываются после короткой паузы курсора и проявляются плавно.
+	tipText      string
+	tipSince     time.Time
+	tipMX, tipMY int
+	tipInstant   bool // без задержки (автоскриншоты)
 }
+
+const (
+	flashTicks = 9    // сколько тиков держится вспышка после клика (при 60 тиках/с ≈ 0,15 с)
+	tipDelay   = 0.35 // секунд неподвижного курсора до подсказки
+	tipFade    = 0.15 // секунд проявления
+)
 
 func (u *UI) mouseIn(x, y, w, h int) bool {
 	if !u.clip.Empty() && !image.Pt(u.in.mx, u.in.my).In(u.clip) {
@@ -360,11 +377,20 @@ func (u *UI) ButtonState(x, y, w, h int, label string, on, enabled bool) bool {
 	if !enabled {
 		tc = colDim
 	}
+	// Нажатое состояние: пока кнопка зажата и недолго после клика. Срабатывание по-прежнему по нажатию.
+	press := enabled && ((hover && u.in.down && !u.in.consumed) ||
+		(u.flashR == image.Rect(x, y, x+w, y+h) && u.in.tick-u.flashT < flashTicks))
+	ty := float64(y) + float64(h)/2 - size*0.62
+	if press {
+		ty++
+	}
 	if u.on {
 		fill, rim, light := pillNormal, float32(0.35), float32(1)
 		switch {
 		case !enabled:
 			fill, rim, light = pillOff, 0.15, 0
+		case press:
+			fill, rim, light = pillPress, 1, 0
 		case on:
 			fill, rim = pillOn, 0.9
 		case hover:
@@ -379,6 +405,8 @@ func (u *UI) ButtonState(x, y, w, h int, label string, on, enabled bool) bool {
 		switch {
 		case !enabled:
 			c = colButtonOff
+		case press:
+			c = colButtonPrs
 		case on:
 			c = colButtonOn
 		case hover:
@@ -391,11 +419,15 @@ func (u *UI) ButtonState(x, y, w, h int, label string, on, enabled bool) bool {
 	if lbl != label {
 		auditReport("кнопка обрезана", label, textWidth(label, size), float64(w-8))
 	}
-	drawText(u.screen, lbl, float64(x+w/2), float64(y)+float64(h)/2-size*0.62, size, tc, 1)
+	drawText(u.screen, lbl, float64(x+w/2), ty, size, tc, 1)
 	if !enabled {
 		return false
 	}
-	return u.clicked(x, y, w, h)
+	if u.clicked(x, y, w, h) {
+		u.flashR, u.flashT = image.Rect(x, y, x+w, y+h), u.in.tick
+		return true
+	}
+	return false
 }
 
 // fitText обрезает строку под ширину.
@@ -444,6 +476,13 @@ func (u *UI) PanelT(x, y, w, h int, tint float32) {
 	u.blockUI(x, y, w, h)
 }
 
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 // Tooltip — подсказка у курсора (рисуется в конце кадра).
 func (u *UI) Tooltip(x, y, w, h int, s string) {
 	if u.mouseIn(x, y, w, h) {
@@ -453,7 +492,22 @@ func (u *UI) Tooltip(x, y, w, h int, s string) {
 
 func (u *UI) drawTooltip() {
 	if u.tip == "" {
+		u.tipText = ""
 		return
+	}
+	// Подсказка ждёт, пока курсор постоит: любое заметное движение начинает отсчёт заново.
+	now := time.Now()
+	if u.tipText == "" || abs(u.in.mx-u.tipMX) > 4 || abs(u.in.my-u.tipMY) > 4 {
+		u.tipText, u.tipSince, u.tipMX, u.tipMY = u.tip, now, u.in.mx, u.in.my
+	}
+	k := 1.0
+	if !u.tipInstant {
+		since := now.Sub(u.tipSince).Seconds()
+		if since < tipDelay {
+			u.tip = ""
+			return
+		}
+		k = math.Min(1, (since-tipDelay)/tipFade)
 	}
 	lines := wrap(u.tip, 13, 320)
 	w := 0.0
@@ -469,14 +523,16 @@ func (u *UI) drawTooltip() {
 	if y+h > float64(u.H) {
 		y = float64(u.in.my) - h - 4
 	}
+	auditRect(x, y, w+16, h+4) // подсказка — своя рамка, а не последняя панель
 	if u.on {
-		u.pill(float32(x), float32(y), float32(w+16), float32(h+4), 10, [4]float32{0.04, 0.055, 0.08, 0.93}, 0.5, [3]float32{1, 1, 1}, 0.4)
+		u.pill(float32(x), float32(y), float32(w+16), float32(h+4), 10, [4]float32{0.04, 0.055, 0.08, 0.93 * float32(k)}, 0.5*float32(k), [3]float32{1, 1, 1}, 0.4*float32(k))
 	} else {
-		fillRect(u.screen, x, y, w+12, h, color.RGBA{14, 16, 20, 245})
-		strokeRect(u.screen, x, y, w+12, h, colAccent, 1)
+		a := uint8(255 * k)
+		fillRect(u.screen, x, y, w+12, h, withAlpha(color.RGBA{14, 16, 20, 245}, uint8(245*k)))
+		strokeRect(u.screen, x, y, w+12, h, withAlpha(colAccent, a), 1)
 	}
 	for i, l := range lines {
-		drawText(u.screen, l, x+8, y+5+float64(i)*17, 13, colText, 0)
+		drawText(u.screen, l, x+8, y+5+float64(i)*17, 13, withAlpha(colText, uint8(255*k)), 0)
 	}
 	u.tip = ""
 }

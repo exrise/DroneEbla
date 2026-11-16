@@ -46,14 +46,7 @@ func (g *Game) drawLeftPanel() {
 	top := topH + 14 + 2*30 + 8
 	area := image.Rect(10, top, leftW-4, u.H-14)
 	key := tabNames[g.tab]
-	sc := g.scroll[key]
-	if image.Pt(u.in.mx, u.in.my).In(area) && u.in.wheel != 0 {
-		sc -= u.in.wheel * 40
-		u.in.wheel = 0
-	}
-	if sc < 0 {
-		sc = 0
-	}
+	sc := g.scrollBegin(key, area, 40)
 	old := u.screen
 	// Содержимое рисуется на прозрачном слое, чтобы мягко погасить его у кромок прокрутки.
 	layer := g.leftLayerFor(old)
@@ -94,10 +87,11 @@ func (g *Game) drawLeftPanel() {
 	u.clip = image.Rectangle{}
 	content := float64(bottom) + sc - float64(top+8)
 	maxSc := math.Max(0, content-float64(area.Dy())+30)
-	g.scroll[key] = math.Min(sc, maxSc)
+	shown := math.Min(sc, maxSc)
 	if layer != nil {
-		compositeFaded(old, layer, subRect, int(math.Round(16*rs)), g.scroll[key] > 0, g.scroll[key] < maxSc-1)
+		compositeFaded(old, layer, subRect, int(math.Round(16*rs)), shown > 0, shown < maxSc-1)
 	}
+	g.scrollEnd(key, area, content, 30)
 }
 
 // leftLayerFor возвращает прозрачный слой размером с кадр для содержимого левой панели (nil — слой недоступен).
@@ -172,13 +166,6 @@ func (g *Game) kv(k, v string, x, y, w int, c color.Color) int {
 	drawText(g.ui.screen, k, float64(x), float64(y), 14, colDim, 0)
 	drawText(g.ui.screen, v, float64(x+w), float64(y), 14, c, 2)
 	return y + 19
-}
-
-func (g *Game) centerOn(x, y float64) {
-	g.cam.CX, g.cam.CY = x, y
-	if g.cam.Z < 1.5 {
-		g.cam.Z = 1.5
-	}
 }
 
 // ---------------------------------------------------------------------
@@ -973,8 +960,7 @@ func (g *Game) tabIntel(x, y, w int) int {
 		drawText(u.screen, st, float64(x+w-60), float64(y), 13, colText, 2)
 		if u.Button(x+w-54, y-2, 54, 20, "трасса") {
 			g.layers["sats"] = true
-			g.centerOn(s.Pass.X0+s.Pass.DX*s.Pass.L/2, s.Pass.Y0+s.Pass.DY*s.Pass.L/2)
-			g.cam.Z = 0.8
+			g.flyTo(s.Pass.X0+s.Pass.DX*s.Pass.L/2, s.Pass.Y0+s.Pass.DY*s.Pass.L/2, 0.8)
 		}
 		y += 22
 	}

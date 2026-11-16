@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/color"
 	"math"
 	"os"
@@ -33,7 +34,18 @@ type Settings struct {
 	KeepLogs int `json:"keep_logs"`
 	// Имя игрока в сетевой игре (пусто — «Игрок N»).
 	PlayerName string `json:"player_name"`
+	// Прокрутка карты у края окна: 0 — авто (только в полном экране), 1 — включена, 2 — выключена.
+	EdgeScroll int `json:"edge_scroll"`
 }
+
+// Значения Settings.EdgeScroll.
+const (
+	edgeAuto = iota
+	edgeOn
+	edgeOff
+)
+
+var edgeLabels = [3]string{"Авто", "Включена", "Выключена"}
 
 const (
 	minWinW, minWinH = 1280, 720 // меньше окно не делаем
@@ -106,6 +118,9 @@ func (s *Settings) normalize() {
 		s.KeepLogs = d.KeepLogs
 	}
 	s.PlayerName = netplay.CleanName(s.PlayerName)
+	if s.EdgeScroll < edgeAuto || s.EdgeScroll > edgeOff {
+		s.EdgeScroll = edgeAuto
+	}
 }
 
 // renderQuality — доля физического разрешения, в которой рисуется кадр.
@@ -462,6 +477,17 @@ func (g *Game) drawSettingsBody(cx, y int) int {
 	drawText(u.screen, fmt.Sprintf("%.0f%%", g.set.GlassOpacity*100), float64(cx+menuW/2-6), float64(y+9), 13, colText, 2)
 	y += 32 + gap
 
+	section("Прокрутка карты у края окна")
+	row(len(edgeLabels), 130, 8, func(i, x int) bool {
+		if u.ButtonState(x, y, 130, 32, edgeLabels[i], g.set.EdgeScroll == i, true) {
+			g.set.EdgeScroll = i
+			g.saveSettings()
+		}
+		return false
+	})
+	note("Авто — только в полном экране.", colDim)
+	y += gap - 4
+
 	section("Имя игрока в сетевой игре")
 	g.nameField.Draw(u, x0, y, 280, 32)
 	if g.nameField.Text != g.set.PlayerName {
@@ -476,10 +502,26 @@ func (g *Game) drawSettingsBody(cx, y int) int {
 func (g *Game) drawSettings() {
 	u := &g.ui
 	cx, y := g.menuFrame("Настройки")
-	y = g.drawSettingsBody(cx, y)
-	if u.Button(cx-100, y+4, 200, 42, "Назад") {
+	bottom := g.frameBottom - 60
+	g.drawSettingsScroll(cx, 700, y, bottom)
+	if u.Button(cx-100, bottom+8, 200, 42, "Назад") {
 		g.scene = sceneMenu
 	}
+}
+
+// drawSettingsScroll рисует настройки в прокручиваемой области между top и bottom: на низком экране
+// они не помещаются целиком, тогда справа появляется полоса прокрутки.
+func (g *Game) drawSettingsScroll(cx, panelW, top, bottom int) {
+	u := &g.ui
+	area := image.Rect(cx-panelW/2+8, top-6, cx+panelW/2-8, bottom)
+	sc := g.scrollBegin("settings", area, 40)
+	old := u.screen
+	u.screen = u.sub(area.Min.X, area.Min.Y, area.Dx(), area.Dy())
+	u.clip = area
+	end := g.drawSettingsBody(cx, top-int(sc))
+	u.screen = old
+	u.clip = image.Rectangle{}
+	g.scrollEnd("settings", area, float64(end)+sc-float64(top-6), 0)
 }
 
 // ---------------------------------------------------------------------
@@ -530,7 +572,7 @@ func (g *Game) drawGameMenu() {
 	pw, ph := 640, 330
 	switch g.menuPage {
 	case 1:
-		ph = 630
+		ph = 740
 	case 2:
 		ph = 380
 	}
@@ -549,8 +591,9 @@ func (g *Game) drawGameMenu() {
 	drawBold(u.screen, title, float64(cx), float64(py+22), 22, colText, 1)
 	y := py + 70
 	if g.menuPage == 1 {
-		y = g.drawSettingsBody(cx, y)
-		if u.Button(cx-100, y+4, 200, 40, "Назад") {
+		bottom := py + ph - 56
+		g.drawSettingsScroll(cx, pw, y, bottom)
+		if u.Button(cx-100, bottom+6, 200, 40, "Назад") {
 			g.menuPage = 0
 		}
 		return

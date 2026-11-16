@@ -60,6 +60,8 @@ type toast struct {
 	text  string
 	at    time.Time
 	count int // сколько раз подряд пришло одно и то же сообщение
+	has   bool
+	x, y  float64 // где произошло событие (км); клик по сообщению переносит туда камеру
 }
 
 // Game — ebiten.Game.
@@ -76,6 +78,10 @@ type Game struct {
 	view           *sim.View
 	rend           *MapRenderer
 	cam            Camera
+	camMo          camMotion   // куда едет камера (плавный зум, перелёт, инерция)
+	camT           time.Time   // момент прошлого кадра для плавной камеры
+	frameDT        float64     // секунд с прошлого кадра игры, не больше 0,05
+	dragTr         dragTracker // скорость перетаскивания карты (инерция)
 	tab            int
 	glass          bool // стиль «жидкое стекло»
 	fxFailed       bool
@@ -93,12 +99,15 @@ type Game struct {
 	layoutN        int
 	renderScale    float64 // физических пикселей на логическую единицу интерфейса
 	perf           perfStats
-	menuOpen       bool          // окно меню в партии
-	menuPaused     bool          // меню поставило игру на паузу (снять при закрытии)
-	leftLayer      *ebiten.Image // прозрачный слой содержимого левой панели (затухание у кромок)
-	menuPage       int           // 0 — меню, 1 — настройки, 2 — подтверждение выхода
-	techOpen       bool          // открыто окно исследований
-	scroll         map[string]float64
+	menuOpen       bool               // окно меню в партии
+	menuPaused     bool               // меню поставило игру на паузу (снять при закрытии)
+	leftLayer      *ebiten.Image      // прозрачный слой содержимого левой панели (затухание у кромок)
+	menuPage       int                // 0 — меню, 1 — настройки, 2 — подтверждение выхода
+	techOpen       bool               // открыто окно исследований
+	scroll         map[string]float64 // цель прокрутки панелей (пикселей)
+	scrollV        map[string]float64 // показанное смещение: плавно догоняет цель
+	sbGrab         float64            // за какую точку ползунка прокрутки взялись
+	frameBottom    int                // нижний край панели меню (логические единицы)
 	sel            Selection
 	mode           int
 	buildType      string
@@ -299,6 +308,7 @@ func (g *Game) draw(screen *ebiten.Image) {
 	g.ui.screen = screen
 	g.ui.W, g.ui.H = int(float64(screen.Bounds().Dx())/rs), int(float64(screen.Bounds().Dy())/rs)
 	g.ui.glassK = glassTintK(g.set.GlassOpacity)
+	g.ui.tipInstant = g.auto != nil
 	g.fxInit()
 	screen.Fill(colPanel2)
 	if g.scene != sceneGame {
@@ -339,7 +349,10 @@ func (g *Game) draw(screen *ebiten.Image) {
 	}
 }
 
-func (g *Game) toast(s string) {
+func (g *Game) toast(s string) { g.toastAt(s, false, 0, 0) }
+
+// toastAt — сообщение с местом события: по клику камера летит туда.
+func (g *Game) toastAt(s string, has bool, x, y float64) {
 	now := time.Now()
 	// Одинаковые сообщения подряд склеиваются в одно со счётчиком.
 	for i := range g.toasts {
@@ -347,10 +360,13 @@ func (g *Game) toast(s string) {
 		if t.text == s && now.Sub(t.at) < toastLife*time.Second {
 			t.count++
 			t.at = now
+			if has {
+				t.has, t.x, t.y = true, x, y
+			}
 			return
 		}
 	}
-	g.toasts = append(g.toasts, toast{text: s, at: now, count: 1})
+	g.toasts = append(g.toasts, toast{text: s, at: now, count: 1, has: has, x: x, y: y})
 	if len(g.toasts) > 8 {
 		g.toasts = g.toasts[len(g.toasts)-8:]
 	}
@@ -370,7 +386,7 @@ func (g *Game) menuFrame(title string) (int, int) {
 	cx := u.W / 2
 	g.drawLogo(float64(cx), 34)
 	drawText(u.screen, "Война на истощение: экономика, дроны и ПВО", float64(cx), 104, 17, colDim, 1)
-	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 470, sceneLoad: 640, sceneLobby: 520, sceneSettings: 670}[g.scene]
+	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 470, sceneLoad: 640, sceneLobby: 520, sceneSettings: 770}[g.scene]
 	if ph == 0 || ph > u.H-150-24 {
 		ph = u.H - 150 - 24
 	}
@@ -379,6 +395,7 @@ func (g *Game) menuFrame(title string) (int, int) {
 		pw = u.W - 40
 	}
 	u.Panel(cx-pw/2, 144, pw, ph)
+	g.frameBottom = 144 + ph
 	drawBold(u.screen, title, float64(cx), 164, 22, colText, 1)
 	drawText(u.screen, "версия "+version.Version, float64(u.W-14), float64(u.H-24), 12, colDim, 2)
 	return cx, 214

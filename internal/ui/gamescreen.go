@@ -42,17 +42,28 @@ func (g *Game) gameKeys() {
 		return
 	}
 	pan := 600 / g.cam.Z / 60
+	moved := false
 	if ebiten.IsKeyPressed(ebiten.KeyW) || ebiten.IsKeyPressed(ebiten.KeyArrowUp) {
 		g.cam.CY -= pan
+		moved = true
 	}
 	if ebiten.IsKeyPressed(ebiten.KeyS) || ebiten.IsKeyPressed(ebiten.KeyArrowDown) {
 		g.cam.CY += pan
+		moved = true
 	}
 	if ebiten.IsKeyPressed(ebiten.KeyA) || ebiten.IsKeyPressed(ebiten.KeyArrowLeft) {
 		g.cam.CX -= pan
+		moved = true
 	}
 	if ebiten.IsKeyPressed(ebiten.KeyD) || ebiten.IsKeyPressed(ebiten.KeyArrowRight) {
 		g.cam.CX += pan
+		moved = true
+	}
+	if moved { // клавиши перебивают перелёт и инерцию (зум продолжается)
+		g.camMo.fly, g.camMo.vx, g.camMo.vy = false, 0, 0
+		if g.camMo.anchor {
+			g.camMo.awx, g.camMo.awy = g.cam.ToWorld(g.camMo.ax, g.camMo.ay)
+		}
 	}
 	zoomOK := !ctrlHeld() // Ctrl+«+»/«−» меняют масштаб интерфейса
 	if zoomOK && (inpututil.IsKeyJustPressed(ebiten.KeyEqual) || inpututil.IsKeyJustPressed(ebiten.KeyKPAdd)) {
@@ -104,20 +115,13 @@ func lockNote(v *sim.View) string {
 	return ""
 }
 
-func (g *Game) zoomAt(k, sx, sy float64) {
-	wx, wy := g.cam.ToWorld(sx, sy)
-	g.cam.Z = math.Max(0.3, math.Min(14, g.cam.Z*k))
-	nx, ny := g.cam.ToWorld(sx, sy)
-	g.cam.CX += wx - nx
-	g.cam.CY += wy - ny
-}
-
 func (g *Game) drawGame() {
 	u := &g.ui
 	t0 := time.Now()
 	v0 := g.sess.View()
 	msgs := g.sess.Messages()
 	g.perf.noteWait(time.Since(t0))
+	g.frameDT = g.camDT(t0)
 	if v0 != nil {
 		g.view = v0
 	}
@@ -130,6 +134,7 @@ func (g *Game) drawGame() {
 		// Стекло: карта идёт под панели, чтобы их было чем размывать.
 		g.cam.X, g.cam.Y, g.cam.W, g.cam.H = 0, 0, u.W, u.H
 	}
+	g.camMo.step(&g.cam, g.frameDT, g.m.WidthKm(), g.m.HeightKm())
 	if g.view == nil {
 		st := g.sess.Status()
 		if st == "" {
@@ -146,7 +151,7 @@ func (g *Game) drawGame() {
 	for _, e := range v.Events {
 		if e.ID > g.evSeen {
 			if e.Level >= 1 && g.evInit {
-				g.toast(e.Text)
+				g.toastAt(e.Text, e.HasPos, e.X, e.Y)
 			}
 			g.evSeen = e.ID
 		}
@@ -205,6 +210,7 @@ func (g *Game) drawGame() {
 	}
 
 	// Ввод карты.
+	g.edgeScroll(g.frameDT)
 	g.mapInput(hov)
 }
 
@@ -215,6 +221,8 @@ func (g *Game) leaveGame() {
 	g.sess = nil
 	g.view = nil
 	g.menuOpen, g.menuPage, g.menuPaused = false, 0, false
+	g.camMo.stop()
+	g.dragging = false
 	g.scene = sceneMenu
 }
 
@@ -666,15 +674,23 @@ func (g *Game) mapInput(hov *hoverItem) {
 	// Перетаскивание карты.
 	if g.dragging {
 		if in.down || in.mdown {
+			ox, oy := g.cam.CX, g.cam.CY
+			g.camMo.stop()
 			g.cam.CX = g.dragCX - float64(in.mx-g.dragX)/g.cam.Z
 			g.cam.CY = g.dragCY - float64(in.my-g.dragY)/g.cam.Z
+			clampCam(&g.cam, g.m.WidthKm(), g.m.HeightKm())
+			g.dragTr.note(g.cam.CX-ox, g.cam.CY-oy, g.frameDT, time.Now())
 			return
 		}
 		g.dragging = false
+		vx, vy := g.dragTr.release(time.Now())
+		g.camMo.fling(&g.cam, vx, vy)
 		return
 	}
 	if in.mdown && overMap {
 		g.dragging, g.dragX, g.dragY, g.dragCX, g.dragCY = true, in.mx, in.my, g.cam.CX, g.cam.CY
+		g.dragTr = dragTracker{}
+		g.camMo.stop()
 		return
 	}
 	wx, wy := g.cam.ToWorld(float64(in.mx), float64(in.my))
@@ -767,6 +783,8 @@ func (g *Game) mapInput(hov *hoverItem) {
 		} else {
 			// Начинаем перетаскивание пустой карты.
 			g.dragging, g.dragX, g.dragY, g.dragCX, g.dragCY = true, in.mx, in.my, g.cam.CX, g.cam.CY
+			g.dragTr = dragTracker{}
+			g.camMo.stop()
 			g.sel = Selection{}
 		}
 		return
@@ -1092,9 +1110,24 @@ func (g *Game) drawToasts() {
 		if t.count > 1 {
 			txt = fmt.Sprintf("%s ×%d", t.text, t.count)
 		}
+		// Первые 0,25 с сообщение проявляется.
+		if age < 0.25 {
+			a = uint8(float64(a) * age / 0.25)
+		}
 		w := textWidth(txt, 14) + 28
 		x := float64(leftW) + 18
-		u.plate(x, y, w, 30, withAlpha(color.RGBA{20, 22, 26, 220}, uint8(int(220)*int(a)/255)), withAlpha(colDim, a))
+		border := withAlpha(colDim, a)
+		if t.has {
+			ix, iy, iw, ih := int(x), int(y), int(w), 30
+			u.blockUI(ix, iy, iw, ih)
+			if u.mouseIn(ix, iy, iw, ih) {
+				border = withAlpha(colText, a)
+			}
+			if u.clicked(ix, iy, iw, ih) {
+				g.centerOn(t.x, t.y)
+			}
+		}
+		u.plate(x, y, w, 30, withAlpha(color.RGBA{20, 22, 26, 220}, uint8(int(220)*int(a)/255)), border)
 		drawText(u.screen, txt, x+14, y+7, 14, withAlpha(colText, a), 0)
 		y -= 36
 	}
