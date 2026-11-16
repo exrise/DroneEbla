@@ -58,6 +58,8 @@ type View struct {
 	PauseLeft  float64
 	Winner     int
 	WinReason  string
+	Stats      Stats       // свои счётчики партии (без того, что известно только разведкой)
+	Final      *FinalStats // счётчики обеих сторон: только когда партия окончена
 
 	Res         data.Res
 	Rates       data.Res
@@ -166,6 +168,10 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 	}
 	for k, x := range sd.RegionPower {
 		v.RegionPower[k] = x
+	}
+	v.Stats = sd.Stats.Public()
+	if w.Winner >= 0 {
+		v.Final = &FinalStats{Mine: sd.Stats, Enemy: w.Sides[1-s].Stats}
 	}
 	v.EnemyPower, v.EnemyGen, v.EnemyUse = w.estimateEnemyPower(s)
 	v.Missions = w.missionViews(s)

@@ -102,7 +102,8 @@ type Game struct {
 	menuOpen       bool               // окно меню в партии
 	menuPaused     bool               // меню поставило игру на паузу (снять при закрытии)
 	leftLayer      *ebiten.Image      // прозрачный слой содержимого левой панели (затухание у кромок)
-	menuPage       int                // 0 — меню, 1 — настройки, 2 — подтверждение выхода
+	menuPage       int                // 0 — меню, 1 — настройки, 2 — подтверждение выхода, 3 — подтверждение капитуляции
+	victoryHidden  bool               // окно итогов скрыто («Смотреть карту»)
 	techOpen       bool               // открыто окно исследований
 	scroll         map[string]float64 // цель прокрутки панелей (пикселей)
 	scrollV        map[string]float64 // показанное смещение: плавно догоняет цель
@@ -747,6 +748,7 @@ func (g *Game) startGame(s netplay.Session) {
 	g.autoNext, g.delArm = 0, ""
 	g.helpStart, g.helpPinned, g.helpOpen = time.Now(), false, true
 	g.mm = miniMap{}
+	g.victoryHidden = false
 	g.menuErr = ""
 	// Камера на центр карты.
 	x, y := g.m.Project(32.5, 48.8)

@@ -30,8 +30,11 @@ import (
 	"github.com/exrise/droneebla/internal/world"
 )
 
+// SurrenderTeamMsg — отказ в капитуляции, когда за сторону играют несколько человек: решать за остальных нельзя.
+const SurrenderTeamMsg = "Сдаться можно, только если вы один на своей стороне"
+
 // Version — версия протокола.
-const Version = 20
+const Version = 21
 
 // DefaultPort — порт по умолчанию.
 const DefaultPort = 27015
@@ -628,6 +631,8 @@ func (h *Host) readPlayer(p *player) {
 				e = "Сначала выберите сторону и дождитесь начала игры"
 			case c.Kind == sim.CmdSpeed || c.Kind == sim.CmdPause:
 				e = "Скоростью и паузой управляет хост"
+			case c.Kind == sim.CmdSurrender && h.humans(p.side) > 1:
+				e = SurrenderTeamMsg
 			default:
 				c.Side, c.Player = p.side, p.id
 				if h.cmdHook != nil {
@@ -843,7 +848,12 @@ func (h *Host) Send(c sim.Command) {
 		return
 	}
 	c.Side = h.side
-	e := h.safeApply(c)
+	e := ""
+	if c.Kind == sim.CmdSurrender && h.humans(h.side) > 1 {
+		e = SurrenderTeamMsg
+	} else {
+		e = h.safeApply(c)
+	}
 	h.view = nil
 	if e != "" {
 		h.msgs = append(h.msgs, e)

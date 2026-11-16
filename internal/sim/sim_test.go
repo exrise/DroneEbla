@@ -195,6 +195,11 @@ func TestFogFilter(t *testing.T) {
 			t.Fatal("в представлении чужое здание")
 		}
 	}
+	// Итоговые счётчики противника открываются только после конца партии.
+	w.Sides[data.RU].Stats = Stats{UnitsKilled: 5, BuildingsDown: 2, LostMen: 9}
+	if v := w.BuildView(data.UA, 0); v.Final != nil || v.Stats.UnitsKilled != 0 || v.Stats.BuildingsDown != 0 || v.Stats.LostMen != 0 {
+		t.Fatalf("счётчики противника видны во время партии: %+v %+v", v.Stats, v.Final)
+	}
 	// Мобильные юниты РФ в глубине не должны быть известны.
 	for _, c := range v.Contacts {
 		if c.Kind == 1 {

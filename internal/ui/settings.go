@@ -572,6 +572,10 @@ func (g *Game) drawGameMenu() {
 	fillRect(u.screen, 0, 0, float64(u.W), float64(u.H), color.RGBA{0, 0, 0, 120})
 	host := g.sess != nil && g.sess.IsHost()
 	pw, ph := 640, 330
+	showSur, okSur, whySur := g.surrenderState()
+	if g.menuPage == 0 && host && showSur {
+		ph = 380 // пятая кнопка
+	}
 	switch g.menuPage {
 	case 1:
 		ph = 740
@@ -589,6 +593,8 @@ func (g *Game) drawGameMenu() {
 		title = "Настройки"
 	case 2:
 		title = "Выйти из партии?"
+	case 3:
+		title = "Сдаться?"
 	}
 	drawBold(u.screen, title, float64(cx), float64(py+22), 22, colText, 1)
 	y := py + 70
@@ -605,6 +611,10 @@ func (g *Game) drawGameMenu() {
 		g.drawExitConfirm(cx, y, bw, host)
 		return
 	}
+	if g.menuPage == 3 {
+		g.drawSurrenderConfirm(cx, y, bw)
+		return
+	}
 	if u.Button(cx-bw/2, y, bw, 42, "Продолжить (Esc)") {
 		g.setGameMenu(false)
 	}
@@ -616,6 +626,15 @@ func (g *Game) drawGameMenu() {
 	if host {
 		if u.Button(cx-bw/2, y, bw, 42, "Сохранить игру (F5)") {
 			g.quickSave()
+		}
+		y += 50
+	}
+	if showSur {
+		if u.ButtonState(cx-bw/2, y, bw, 42, "Сдаться", false, okSur) {
+			g.menuPage = 3
+		}
+		if !okSur {
+			u.Tooltip(cx-bw/2, y, bw, 42, whySur)
 		}
 		y += 50
 	}

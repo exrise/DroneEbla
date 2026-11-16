@@ -250,6 +250,9 @@ func (w *World) front(dtMin float64) {
 			f.Men -= men
 			f.Losses += men
 			sd.LossAcc += men
+			sd.Stats.LostMen += men
+			sd.Stats.LostArmor += f.Armor * k * 0.8
+			sd.Stats.LostArtillery += f.Artillery * k * 0.5
 			f.Armor -= f.Armor * k * 0.8
 			f.Artillery -= f.Artillery * k * 0.5
 			lost := math.Min(0.5, k*8)
@@ -310,8 +313,10 @@ func (w *World) captureTile(i, s int) {
 	w.nextVictory = 0
 	d := w.TileDir(i)
 	w.Sides[s].Dirs[d].Gained++
+	w.Sides[s].Stats.TilesTaken++
 	if old >= 0 {
 		w.Sides[old].Dirs[d].Lost++
+		w.Sides[old].Stats.TilesLost++
 	}
 	w.Captures = append(w.Captures, Capture{Tile: int32(i), Side: int8(s), Time: float32(w.Time)})
 	w.Pressure[i] = 0
@@ -419,6 +424,8 @@ func (w *World) retreat(id uint32, u *Unit, from int) {
 	}
 	u.HP -= ut.HP * r.RetreatDamage
 	if best < 0 || u.HP <= 0 {
+		w.Sides[u.Side].Stats.UnitsLost++
+		w.Sides[1-u.Side].Stats.UnitsKilled++
 		w.LogAt(u.Side, 2, "Юнит уничтожен при отступлении: "+ut.Name, u.X, u.Y)
 		w.delUnit(id)
 		w.sens.valid = false

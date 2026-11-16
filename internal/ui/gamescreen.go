@@ -236,6 +236,7 @@ func (g *Game) leaveGame() {
 	g.camMo.stop()
 	g.dragging = false
 	g.mm = miniMap{}
+	g.victoryHidden = false
 	g.scene = sceneMenu
 }
 
@@ -1144,27 +1145,6 @@ func (g *Game) drawToasts() {
 		drawText(u.screen, txt, x+14, y+7, 14, withAlpha(colText, a), 0)
 		y -= 36
 	}
-}
-
-func (g *Game) drawVictory() {
-	u := &g.ui
-	v := g.view
-	w, h := 560.0, 200.0
-	x, y := float64(u.W)/2-w/2, float64(u.H)/2-h/2
-	u.Panel(int(x), int(y), int(w), int(h))
-	title := "ПОРАЖЕНИЕ"
-	c := colBad
-	if v.Winner == v.Side {
-		title, c = "ПОБЕДА", colGood
-	}
-	drawBold(u.screen, title, x+w/2, y+30, 34, c, 1)
-	for i, l := range wrap(v.WinReason, 16, w-40) {
-		drawText(u.screen, l, x+w/2, y+90+float64(i)*22, 16, colText, 1)
-	}
-	if u.Button(int(x+w/2-90), int(y+h-50), 180, 34, "В главное меню") {
-		g.leaveGame()
-	}
-	u.blockUI(int(x), int(y), int(w), int(h))
 }
 
 func capFirst(s string) string {

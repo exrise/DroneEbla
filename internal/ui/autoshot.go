@@ -77,6 +77,10 @@ func (g *Game) autoShotStep(screen *ebiten.Image) {
 		g.autoExit(screen)
 		return
 	}
+	if os.Getenv("DRONEEBLA_VICTORY") != "" {
+		g.autoVictory(screen)
+		return
+	}
 	switch a.step {
 	case 0:
 		g.save(screen, "00_menu")
@@ -288,6 +292,39 @@ func (g *Game) autoExit(screen *ebiten.Image) {
 	case 9:
 		g.save(screen, "e1_exit_confirm")
 		g.quitReq = true
+	}
+	a.step++
+}
+
+// autoVictory — сценарий итогов (DRONEEBLA_VICTORY=1): меню с «Сдаться», подтверждение, итоги партии и их скрытие.
+func (g *Game) autoVictory(screen *ebiten.Image) {
+	a := g.auto
+	switch a.step {
+	case 0:
+		g.startGame(netplay.NewSolo(sim.New(g.cat, g.m, true), 0))
+	case 4:
+		h := g.sess.(*netplay.Host)
+		h.Advance(0, func(w *sim.World) { ai.New(g.cat, 0).Place(w) })
+		h.Advance(g.cat.Rules.PrepMinutes+720, func(w *sim.World) {
+			w.Apply(sim.Command{Kind: sim.CmdPosture, Side: 0, Int: sim.PostureOffense})
+		})
+	case 8:
+		g.menuOpen, g.menuPage = true, 0
+	case 10:
+		g.save(screen, "v1_menu_surrender")
+		g.menuPage = 3
+	case 12:
+		g.save(screen, "v2_surrender_confirm")
+		g.menuOpen = false
+		h := g.sess.(*netplay.Host)
+		h.Advance(0, func(w *sim.World) { w.Apply(sim.Command{Kind: sim.CmdSurrender, Side: 1}) })
+		g.view = nil
+	case 15:
+		g.save(screen, "v3_victory")
+		g.victoryHidden = true
+	case 17:
+		g.save(screen, "v4_victory_hidden")
+		os.Exit(0)
 	}
 	a.step++
 }

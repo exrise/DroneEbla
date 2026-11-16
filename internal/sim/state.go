@@ -319,6 +319,7 @@ type Side struct {
 	RegionPower    map[int]float64
 	Power          [2]float64 // генерация, потребление
 	Income         float64
+	Stats          Stats // счётчики партии для экрана итогов
 }
 
 // World — всё состояние партии.

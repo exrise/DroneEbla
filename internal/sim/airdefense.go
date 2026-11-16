@@ -101,6 +101,9 @@ func (w *World) airDefense(dtMin float64) {
 			w.addBonus(e.Side, "ad", w.cat.Rules.ExperiencePoints)
 			w.downed(e.Side, p, m.Name)
 			w.groupDone(p.Group, false)
+			if p.Side != e.Side && m.Kind != "recon" {
+				w.Sides[e.Side].Stats.Intercepted++
+			}
 			w.delProj(p.ID)
 			w.closeShotsAt(p.ID, p.X, p.Y)
 		}
@@ -172,6 +175,9 @@ func (w *World) airDefense(dtMin float64) {
 			pk *= 1 - m.Evasion
 			u.Busy++
 			p.Engaged++
+			if ut.Interceptor != "" {
+				w.Sides[u.Side].Stats.Interceptors++
+			}
 			kind := ShotSAM
 			switch {
 			case ut.Interceptor == "":
@@ -233,6 +239,7 @@ func (w *World) fighterIntercepts(tracks [2][]*Projectile) {
 				break
 			}
 			sd.Stocks[aam]--
+			sd.Stats.Interceptors++
 			b.Busy++
 			p.Engaged++
 			pk := ic.PkLow

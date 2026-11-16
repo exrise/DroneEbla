@@ -291,6 +291,9 @@ func (w *World) apply(c Command) string {
 	case CmdPropaganda:
 		return w.propaganda(s)
 	case CmdSurrender:
+		if w.Sandbox && !w.Solo { // песочница без противника; одиночная игра против ИИ тоже помечена Sandbox
+			return "В песочнице сдаваться некому"
+		}
 		w.Winner = 1 - s
 		w.WinReason = data.SideNames[s] + " капитулировала"
 	default:

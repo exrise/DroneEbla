@@ -218,6 +218,7 @@ func (w *World) Strike(s int, p StrikePlan) string {
 			w.Groups = map[uint32]*StrikeGroup{}
 		}
 		w.Groups[group] = &StrikeGroup{Side: s, Munition: p.Munition, Total: p.Count, X: p.Target.X, Y: p.Target.Y}
+		sd.Stats.Launched += p.Count
 	}
 	gap := 0.5
 	if m.SpeedKmh > 1000 {
@@ -389,6 +390,10 @@ func (w *World) impact(p *Projectile, m *data.MunitionType) {
 			}
 		}
 		out := b.HP <= 0 && before > 0
+		if out {
+			w.Sides[b.Side].Stats.BuildingsLost++
+			w.Sides[p.Side].Stats.BuildingsDown++
+		}
 		w.raidHit(b, m.Name, b.frac(), out)
 		w.LogAt(b.Side, 0, fmt.Sprintf("Попадание (%s): %s — %.0f%%", m.Name, b.Name, b.frac()*100), b.X, b.Y)
 	}
@@ -401,6 +406,8 @@ func (w *World) impact(p *Projectile, m *data.MunitionType) {
 		u.HP -= m.Damage
 		ut := w.cat.UnitByID[u.Type]
 		if u.HP <= 0 {
+			w.Sides[u.Side].Stats.UnitsLost++
+			w.Sides[p.Side].Stats.UnitsKilled++
 			w.LogAt(u.Side, 2, "Уничтожен: "+ut.Name, u.X, u.Y)
 			w.delUnit(id)
 			w.sens.valid = false
@@ -420,8 +427,10 @@ func (w *World) groupDone(id uint32, arrived bool) {
 	}
 	if arrived {
 		g.Arrived++
+		w.Sides[g.Side].Stats.Arrived++
 	} else {
 		g.Downed++
+		w.Sides[g.Side].Stats.ShotDown++
 	}
 	if g.Arrived+g.Downed < g.Total {
 		return

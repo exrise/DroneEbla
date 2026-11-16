@@ -2,6 +2,7 @@ package netplay
 
 import (
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -186,5 +187,51 @@ func TestClientLostAfterHostGone(t *testing.T) {
 	waitFor(t, "окончательная потеря связи", cl.Lost)
 	if st := cl.Status(); st == "" || st == StatusLobby {
 		t.Errorf("статус после потери связи: %q", st)
+	}
+}
+
+// Капитуляция: хост отклоняет её, пока за сторону играет больше одного человека; одинокий игрок сдаться может.
+func TestSurrenderRules(t *testing.T) {
+	h, addr := newTestHost(t) // хост играет за Россию
+	a, b := connectTest(t, addr), connectTest(t, addr)
+	a.PickSide(data.UA)
+	b.PickSide(data.UA)
+	waitFor(t, "двое за Украину", func() bool { return h.Lobby().Count(data.UA) == 2 })
+	h.StartGame()
+	waitFor(t, "представление", func() bool { return a.View() != nil })
+	winner := func() int {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.w.Winner
+	}
+	a.Send(sim.Command{Kind: sim.CmdSurrender})
+	time.Sleep(400 * time.Millisecond)
+	if winner() != -1 {
+		t.Fatal("двое на стороне: капитуляция одного не должна приниматься")
+	}
+	b.Close()
+	waitFor(t, "остался один за Украину", func() bool { return h.Lobby().Count(data.UA) == 1 })
+	a.Send(sim.Command{Kind: sim.CmdSurrender})
+	waitFor(t, "капитуляция одинокого игрока", func() bool { return winner() == data.RU })
+	waitFor(t, "итоги у клиента", func() bool { v := a.View(); return v != nil && v.Winner == data.RU && v.Final != nil })
+}
+
+// Хост, играющий вдвоём со своим соратником, тоже не может сдаться за обоих.
+func TestHostSurrenderWithTeammate(t *testing.T) {
+	h, addr := newTestHost(t)
+	c := connectTest(t, addr)
+	c.PickSide(data.RU)
+	waitFor(t, "соратник хоста", func() bool { return h.Lobby().Count(data.RU) == 2 })
+	h.StartGame()
+	h.Send(sim.Command{Kind: sim.CmdSurrender})
+	h.mu.Lock()
+	w := h.w.Winner
+	h.mu.Unlock()
+	if w != -1 {
+		t.Fatal("хост сдался за обоих игроков своей стороны")
+	}
+	msgs := h.Messages()
+	if !slices.Contains(msgs, SurrenderTeamMsg) {
+		t.Fatalf("хост не получил объяснения: %v", msgs)
 	}
 }
