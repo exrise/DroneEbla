@@ -81,6 +81,9 @@ func (g *Game) gameKeys() {
 	}
 	g.speedKeys()
 	g.voiceKeys()
+	if inpututil.IsKeyJustPressed(ebiten.KeyM) && !ctrlHeld() {
+		g.toggleMinimap()
+	}
 	g.helpKey()
 	g.groupKeys()
 	if inpututil.IsKeyJustPressed(ebiten.KeyF) {
@@ -153,6 +156,9 @@ func (g *Game) drawGame() {
 			if e.Level >= 1 && g.evInit {
 				g.toastAt(e.Text, e.HasPos, e.X, e.Y)
 			}
+			if e.Level >= 2 && e.HasPos && g.evInit {
+				g.mm.addMark(e.X, e.Y, time.Now())
+			}
 			g.evSeen = e.ID
 		}
 	}
@@ -181,8 +187,14 @@ func (g *Game) drawGame() {
 		return
 	}
 	g.drawLeftPanel()
+	if g.rightTop == 0 {
+		g.rightTop = u.H
+	}
+	g.rightTopCur = u.H
 	g.drawInfoPanel()
+	g.rightTop = g.rightTopCur
 	g.drawLayerButtons()
+	g.drawMinimap()
 	g.drawToasts()
 	g.drawTechTree()
 	if st := g.sess.Status(); st != "" {
@@ -223,6 +235,7 @@ func (g *Game) leaveGame() {
 	g.menuOpen, g.menuPage, g.menuPaused = false, 0, false
 	g.camMo.stop()
 	g.dragging = false
+	g.mm = miniMap{}
 	g.scene = sceneMenu
 }
 

@@ -105,6 +105,7 @@ func (g *Game) drawPalantirSuggest() {
 		g.pal.sel = 0
 	}
 	x, y := u.W-infoW-8, u.H-h-8
+	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
 	px, py, pw := x+12, y+10, infoW-24
 	drawBold(u.screen, "ИИ «Палантир» предлагает", float64(px), float64(py), 16, colAccent, 0)
@@ -267,6 +268,7 @@ func (g *Game) drawPalantirPanel() {
 		h = 150
 	}
 	x, y := u.W-infoW-8, u.H-h-8
+	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
 	px, py, pw := x+12, y+10, infoW-24
 	drawBold(u.screen, "ИИ «Палантир» — удар", float64(px), float64(py), 16, colAccent, 0)

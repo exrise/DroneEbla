@@ -46,6 +46,7 @@ func (g *Game) drawInfoPanel() {
 		ih = min(infoH, max(130, g.infoUsed))
 	}
 	x, y := u.W-infoW-8, u.H-ih-8
+	g.noteRight(y)
 	u.Panel(x, y, infoW, ih)
 	old := u.screen
 	u.screen = u.sub(x, y, infoW, ih)
@@ -698,6 +699,7 @@ func (g *Game) drawHelp() {
 		"Ctrl+1…9 — в группу, 1…9 — выбрать группу",
 		"Пробел — пауза, [ ] — скорость, F5 — сохранить, F8 — голосовой комментарий",
 		"Esc — меню, F11 — экран, Ctrl+«+»/«−» — масштаб",
+		"M — показать или скрыть миникарту",
 		"F1 — показать или скрыть эту подсказку",
 	}
 	if !v.War {
@@ -728,6 +730,7 @@ func (g *Game) drawHelp() {
 	}
 	h := len(out)*18 + 20
 	x, y := u.W-infoW-8, u.H-h-8
+	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
 	if u.Button(x+infoW-34, y+6, 26, 26, "×") {
 		g.helpOpen, g.helpPinned = false, true
@@ -774,6 +777,7 @@ func (g *Game) drawPlacementPanel() {
 		h = u.H - topH - 40
 	}
 	x, y := u.W-infoW-8, u.H-h-8
+	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
 	px, py, pw := x+12, y+10, infoW-24
 	drawBold(u.screen, "Расстановка перед стартом", float64(px), float64(py), 16, colAccent, 0)

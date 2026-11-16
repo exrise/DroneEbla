@@ -36,6 +36,8 @@ type Settings struct {
 	PlayerName string `json:"player_name"`
 	// Прокрутка карты у края окна: 0 — авто (только в полном экране), 1 — включена, 2 — выключена.
 	EdgeScroll int `json:"edge_scroll"`
+	// Миникарта свёрнута (по умолчанию показана).
+	MinimapOff bool `json:"minimap_off"`
 }
 
 // Значения Settings.EdgeScroll.

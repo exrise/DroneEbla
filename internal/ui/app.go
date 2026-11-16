@@ -108,6 +108,9 @@ type Game struct {
 	scrollV        map[string]float64 // показанное смещение: плавно догоняет цель
 	sbGrab         float64            // за какую точку ползунка прокрутки взялись
 	frameBottom    int                // нижний край панели меню (логические единицы)
+	mm             miniMap            // миникарта
+	rightTop       int                // верхний край панелей справа снизу в прошлом кадре
+	rightTopCur    int                // то же в текущем кадре (набирается при рисовании панелей)
 	sel            Selection
 	mode           int
 	buildType      string
@@ -743,6 +746,7 @@ func (g *Game) startGame(s netplay.Session) {
 	g.evSeen, g.evInit = 0, false
 	g.autoNext, g.delArm = 0, ""
 	g.helpStart, g.helpPinned, g.helpOpen = time.Now(), false, true
+	g.mm = miniMap{}
 	g.menuErr = ""
 	// Камера на центр карты.
 	x, y := g.m.Project(32.5, 48.8)
