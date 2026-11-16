@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
+	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 
@@ -79,6 +80,10 @@ func (g *Game) autoShotStep(screen *ebiten.Image) {
 	}
 	if os.Getenv("DRONEEBLA_VICTORY") != "" {
 		g.autoVictory(screen)
+		return
+	}
+	if os.Getenv("DRONEEBLA_TUTORIAL") != "" {
+		g.autoTutorial(screen)
 		return
 	}
 	switch a.step {
@@ -219,7 +224,7 @@ func (g *Game) autoShotStep(screen *ebiten.Image) {
 		g.tab = 6
 	case 240:
 		g.save(screen, "72_palantir_tab")
-		g.sess.Send(sim.Command{Kind: sim.CmdPalantir, Int: 1})
+		g.send(sim.Command{Kind: sim.CmdPalantir, Int: 1})
 		g.startPalantir(&sim.Pt{X: 1000, Y: 1300})
 	case 250:
 		g.save(screen, "73_palantir_panel")
@@ -324,6 +329,37 @@ func (g *Game) autoVictory(screen *ebiten.Image) {
 		g.victoryHidden = true
 	case 17:
 		g.save(screen, "v4_victory_hidden")
+		os.Exit(0)
+	}
+	a.step++
+}
+
+// autoTutorial — сценарий чек-листа (DRONEEBLA_TUTORIAL=1): список открыт, часть пунктов отмечена,
+// пульсирующая точка у вкладки, свёрнутый вид и подсказка по клавишам с кнопкой списка.
+func (g *Game) autoTutorial(screen *ebiten.Image) {
+	a := g.auto
+	switch a.step {
+	case 0:
+		g.set.Tutorial, g.set.TutorialDone = 0, false
+		g.startGame(netplay.NewSolo(sim.New(g.cat, g.m, true), 0))
+	case 4:
+		h := g.sess.(*netplay.Host)
+		h.Advance(0, func(w *sim.World) { ai.New(g.cat, 0).Place(w) })
+		h.Advance(g.cat.Rules.PrepMinutes+60, func(w *sim.World) {})
+	case 10:
+		g.save(screen, "t1_open")
+		g.tutNote(tutResearch, false)
+		g.tutNote(tutOrder, false)
+		g.tutPulseTab, g.tutPulseUntil = 1, time.Now().Add(time.Minute)
+		g.tab = 1
+	case 14:
+		g.save(screen, "t2_progress")
+		g.tutOpen = false
+	case 17:
+		g.save(screen, "t3_collapsed")
+		g.helpOpen, g.helpPinned = true, true
+	case 20:
+		g.save(screen, "t4_help_with_button")
 		os.Exit(0)
 	}
 	a.step++

@@ -42,6 +42,7 @@ func (g *Game) drawLeftPanel() {
 		if i == 4 && g.view != nil {
 			g.drawResearchBadge(x, y, bw)
 		}
+		g.tutTabDot(i, x, y, bw)
 	}
 	top := topH + 14 + 2*30 + 8
 	area := image.Rect(10, top, leftW-4, u.H-14)
@@ -184,7 +185,7 @@ func (g *Game) tabFront(x, y, w int) int {
 	u.rowSize = fitRow(sim.PostureNames[:], bw, 26)
 	for p := 0; p < 3; p++ {
 		if u.ButtonState(x+p*(bw+4), y, bw, 26, sim.PostureNames[p], same && v.Posture[0] == p, true) {
-			g.sess.Send(sim.Command{Kind: sim.CmdPosture, Int: p})
+			g.send(sim.Command{Kind: sim.CmdPosture, Int: p})
 		}
 	}
 	u.rowSize = 0
@@ -200,7 +201,7 @@ func (g *Game) tabFront(x, y, w int) int {
 		g.mode = modeMain
 	}
 	if u.ButtonState(x+w/2+4, y, w/2-4, 26, "Снять", false, v.HasMain) {
-		g.sess.Send(sim.Command{Kind: sim.CmdMainEffort, Int: 0})
+		g.send(sim.Command{Kind: sim.CmdMainEffort, Int: 0})
 	}
 	u.Tooltip(x, y, w, 26, fmt.Sprintf("В радиусе %.0f км от метки сила ×%.1f, остальная часть того же направления ослабевает.", g.cat.Rules.MainEffortKm, g.cat.Rules.MainEffortMult))
 	y += 36
@@ -239,7 +240,7 @@ func (g *Game) tabFront(x, y, w int) int {
 			lbl = "Кампания доступна через " + fmtMin(wait)
 		}
 		if u.ButtonState(x, y, w, 26, lbl, false, ok) {
-			g.sess.Send(sim.Command{Kind: sim.CmdPropaganda})
+			g.send(sim.Command{Kind: sim.CmdPropaganda})
 		}
 		u.Tooltip(x, y, w, 26, fmt.Sprintf("Деньги (%s) в обмен на мораль. Цена растёт с моралью, прирост убывает; перезарядка %.0f ч.", g.money(r.PropagandaCost), r.PropagandaCooldownH))
 		y += 34
@@ -250,7 +251,7 @@ func (g *Game) tabFront(x, y, w int) int {
 		reason := g.mobReady(mb)
 		lbl := mb.Name
 		if u.ButtonState(x, y, w, 26, lbl, false, reason == "") {
-			g.sess.Send(sim.Command{Kind: sim.CmdMobilize, Item: mb.ID})
+			g.send(sim.Command{Kind: sim.CmdMobilize, Item: mb.ID})
 		}
 		tip := fmt.Sprintf("+%.0f тыс. человек на фронт. Мораль %+.0f, выпуск заводов −%.0f%%.", mb.Men, mb.Morale, mb.Labor*100)
 		if mb.Foreign {
@@ -288,7 +289,7 @@ func (g *Game) dirAt(x, y float64) int {
 func (g *Game) alloc(d int, delta float64) {
 	a := g.view.Alloc
 	a[d] = math.Max(0, a[d]+delta)
-	g.sess.Send(sim.Command{Kind: sim.CmdAlloc, Vals: a[:]})
+	g.send(sim.Command{Kind: sim.CmdAlloc, Vals: a[:]})
 }
 
 func (g *Game) mobReady(mb data.Mobilization) string {
@@ -355,13 +356,13 @@ func (g *Game) tabOrders(x, y, w int) int {
 		drawText(u.screen, fitText(name, 14, float64(w-110)), float64(x), float64(y), 14, colText, 0)
 		drawText(u.screen, rem, float64(x+w-92), float64(y), 14, colAccent, 2)
 		if u.Button(x+w-86, y-2, 26, 20, "▲") {
-			g.sess.Send(sim.Command{Kind: sim.CmdOrderMove, Int: i, Count: -1})
+			g.send(sim.Command{Kind: sim.CmdOrderMove, Int: i, Count: -1})
 		}
 		if u.Button(x+w-58, y-2, 26, 20, "▼") {
-			g.sess.Send(sim.Command{Kind: sim.CmdOrderMove, Int: i, Count: 1})
+			g.send(sim.Command{Kind: sim.CmdOrderMove, Int: i, Count: 1})
 		}
 		if u.Button(x+w-30, y-2, 26, 20, "×") {
-			g.sess.Send(sim.Command{Kind: sim.CmdOrderDel, Int: i})
+			g.send(sim.Command{Kind: sim.CmdOrderDel, Int: i})
 		}
 		y += 20
 		c := colGood
@@ -417,13 +418,13 @@ func (g *Game) tabOrders(x, y, w int) int {
 			drawText(u.screen, fitText(g.cat.ItemName(it.id), 13, float64(w-130)), float64(x+6), float64(y), 13, colText, 0)
 			u.Tooltip(x, y, w-130, 18, fmt.Sprintf("%s\nСтоимость: %s\nМощность: %.1f очков\n%s", g.cat.ItemName(it.id), resText(g.view.Side, cost), pts, g.itemDesc(it.id)))
 			if u.Button(x+w-124, y-2, 38, 20, "+1") {
-				g.sess.Send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 1})
+				g.send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 1})
 			}
 			if u.Button(x+w-82, y-2, 40, 20, "+10") {
-				g.sess.Send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 10})
+				g.send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 10})
 			}
 			if u.Button(x+w-38, y-2, 38, 20, "∞") {
-				g.sess.Send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 0})
+				g.send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 0})
 			}
 			y += 22
 		}
@@ -523,7 +524,7 @@ func (g *Game) tabArsenal(x, y, w int) int {
 				if on {
 					k = 0
 				}
-				g.sess.Send(sim.Command{Kind: sim.CmdKeepStock, Item: id, Int: k})
+				g.send(sim.Command{Kind: sim.CmdKeepStock, Item: id, Int: k})
 			}
 			tip := m.Name + ": при запасе не больше порога в госзаказ добавляется партия ЗУР."
 			if !canMake {
@@ -753,7 +754,7 @@ func (g *Game) tabScience(x, y, w int) int {
 	drawText(u.screen, "Финансирование:", float64(x), float64(y+3), 14, colDim, 0)
 	for k := 0; k <= 3; k++ {
 		if u.ButtonState(x+130+k*44, y, 40, 22, fmt.Sprintf("%d", k), v.ResFund == k, true) {
-			g.sess.Send(sim.Command{Kind: sim.CmdResFund, Int: k})
+			g.send(sim.Command{Kind: sim.CmdResFund, Int: k})
 		}
 	}
 	u.Tooltip(x, y, w, 22, fmt.Sprintf("Каждый уровень: +1.5 очка/ч за %s/ч", g.money(g.cat.Rules.ResearchFundCost)))
@@ -855,7 +856,7 @@ func (g *Game) tabImport(x, y, w int) int {
 				lbl, bw = fmt.Sprintf("×%d", n), 52
 			}
 			if u.ButtonState(bx, y, bw, 26, lbl, false, afford) {
-				g.sess.Send(sim.Command{Kind: sim.CmdImport, Item: im.ID, Count: n})
+				g.send(sim.Command{Kind: sim.CmdImport, Item: im.ID, Count: n})
 			}
 			bx += bw + 6
 		}
@@ -865,7 +866,7 @@ func (g *Game) tabImport(x, y, w int) int {
 				if v.AutoImport[im.ID] {
 					on = 0
 				}
-				g.sess.Send(sim.Command{Kind: sim.CmdAutoImport, Item: im.ID, Int: on})
+				g.send(sim.Command{Kind: sim.CmdAutoImport, Item: im.ID, Int: on})
 			}
 			u.Tooltip(bx, y, w-(bx-x), 26, fmt.Sprintf("Автозакупка: когда запас ниже %.0f, партия заказывается сама (если нет такой же в пути и денег больше %s). Включено — повторное нажатие выключает.", im.AutoBelow, g.money(sim.AutoImportReserve(g.cat.Rules, g.view.Income)+price)))
 		}
@@ -897,7 +898,7 @@ func (g *Game) tabImport(x, y, w int) int {
 				bw = 110
 			}
 			if u.ButtonState(bx, y, bw, 26, lbl, false, room >= 1) {
-				g.sess.Send(sim.Command{Kind: sim.CmdSell, Item: "res:" + k, Count: n})
+				g.send(sim.Command{Kind: sim.CmdSell, Item: "res:" + k, Count: n})
 			}
 			bx += bw + 6
 		}
@@ -941,7 +942,7 @@ func (g *Game) tabIntel(x, y, w int) int {
 		if v.AgentFund {
 			f = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdAgentFund, Int: f})
+		g.send(sim.Command{Kind: sim.CmdAgentFund, Int: f})
 	}
 	y += 34
 	y = g.header("Спутники", x, y)
@@ -1315,7 +1316,7 @@ func (g *Game) frontTable(x, y, w int) int {
 		for p := 0; p < 3; p++ {
 			bx := x + lw + d*cw + (cw-3*pb-2*pg)/2 + p*(pb+pg)
 			if u.ButtonState(bx, y, pb, 26, short[p], v.Posture[d] == p, true) {
-				g.sess.Send(sim.Command{Kind: sim.CmdPosture, Int: p, Count: d + 1})
+				g.send(sim.Command{Kind: sim.CmdPosture, Int: p, Count: d + 1})
 			}
 			u.Tooltip(bx, y, pb, 26, sim.DirNames[d]+": "+sim.PostureNames[p]+". "+postureTip)
 		}

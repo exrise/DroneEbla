@@ -77,7 +77,7 @@ func (g *Game) gameKeys() {
 		if g.view.Pausing {
 			p = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdPause, Int: p})
+		g.send(sim.Command{Kind: sim.CmdPause, Int: p})
 	}
 	g.speedKeys()
 	g.voiceKeys()
@@ -731,7 +731,7 @@ func (g *Game) mapInput(hov *hoverItem) {
 				cx, cy := g.m.TileCenter(i%g.m.W, i/g.m.W)
 				pts = append(pts, sim.Pt{X: cx, Y: cy})
 			}
-			g.sess.Send(sim.Command{Kind: sim.CmdFort, Pts: pts})
+			g.send(sim.Command{Kind: sim.CmdFort, Pts: pts})
 			g.fortPainted = nil
 		}
 		return
@@ -764,17 +764,17 @@ func (g *Game) mapInput(hov *hoverItem) {
 	if in.click {
 		switch g.mode {
 		case modeBuild:
-			g.sess.Send(sim.Command{Kind: sim.CmdBuild, Item: g.buildType, X: wx, Y: wy})
+			g.send(sim.Command{Kind: sim.CmdBuild, Item: g.buildType, X: wx, Y: wy})
 			if !ebiten.IsKeyPressed(ebiten.KeyShift) {
 				g.mode = modeNone
 			}
 			return
 		case modeMain:
-			g.sess.Send(sim.Command{Kind: sim.CmdMainEffort, Int: 1, X: wx, Y: wy})
+			g.send(sim.Command{Kind: sim.CmdMainEffort, Int: 1, X: wx, Y: wy})
 			g.mode = modeNone
 			return
 		case modePlace:
-			g.sess.Send(sim.Command{Kind: sim.CmdPlace, Item: g.placeType, X: wx, Y: wy})
+			g.send(sim.Command{Kind: sim.CmdPlace, Item: g.placeType, X: wx, Y: wy})
 			return
 		case modePalantir:
 			p := sim.Pt{X: wx, Y: wy}
@@ -816,14 +816,14 @@ func (g *Game) mapInput(hov *hoverItem) {
 		}
 		if g.view.Placement { // ПКМ по поставленному объекту возвращает его в резерв
 			if hov != nil && (hov.kind == "unit" || hov.kind == "building") {
-				g.sess.Send(sim.Command{Kind: sim.CmdUnplace, ID: hov.id})
+				g.send(sim.Command{Kind: sim.CmdUnplace, ID: hov.id})
 			}
 			return
 		}
 		if ids := g.multiIDs(); ids != nil {
 			g.moveMulti(ids, wx, wy)
 		} else if g.sel.Kind == "unit" {
-			g.sess.Send(sim.Command{Kind: sim.CmdMove, ID: g.sel.ID, X: wx, Y: wy})
+			g.send(sim.Command{Kind: sim.CmdMove, ID: g.sel.ID, X: wx, Y: wy})
 		}
 	}
 }
@@ -1019,7 +1019,7 @@ func (g *Game) drawTopBar() {
 	for k := 5; k >= 1; k-- {
 		lbl := fmt.Sprintf("×%d", int(sim.SpeedMult[k]))
 		if u.ButtonState(rx-34, 35, 34, 24, lbl, v.MySpeed == k, !v.TimeLocked) {
-			g.sess.Send(sim.Command{Kind: sim.CmdSpeed, Int: k})
+			g.send(sim.Command{Kind: sim.CmdSpeed, Int: k})
 		}
 		u.Tooltip(rx-34, 35, 34, 24, fmt.Sprintf("Скорость %d (×%.0f). Клавиши [ и ] (или цифры numpad 1–5).%s", k, sim.SpeedMult[k], lockNote(v)))
 		rx -= 38
@@ -1033,7 +1033,7 @@ func (g *Game) drawTopBar() {
 		if v.Pausing {
 			p = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdPause, Int: p})
+		g.send(sim.Command{Kind: sim.CmdPause, Int: p})
 	}
 	if !v.Sandbox {
 		u.Tooltip(rx-100, 35, 100, 24, "Паузой управляет хост. Пробел."+lockNote(v))
@@ -1070,6 +1070,7 @@ func (g *Game) drawLayerButtons() {
 	for _, l := range layers {
 		if u.ButtonState(x, y+7, bw, 24, l.name, g.layers[l.key], true) {
 			g.layers[l.key] = !g.layers[l.key]
+			g.tutNote(tutLayer, false)
 		}
 		u.Tooltip(x, y+7, bw, 24, l.tip)
 		x += bw + gap

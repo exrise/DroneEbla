@@ -348,7 +348,7 @@ func (g *Game) drawCard(v *sim.View, c techCard, st, prev []stat, x, y int, area
 		eta := c.tech.Cost / math.Max(v.ResRate, 0.01)
 		lbl := fmt.Sprintf("Изучить · %.0f · ~%s", c.tech.Cost, fmtMin(eta*60))
 		if u.ButtonState(x+7, fy, cardW-14, 22, lbl, false, true) {
-			g.sess.Send(sim.Command{Kind: sim.CmdResearch, Item: c.tech.ID})
+			g.send(sim.Command{Kind: sim.CmdResearch, Item: c.tech.ID})
 		}
 	default:
 		need := ""

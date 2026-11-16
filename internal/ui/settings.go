@@ -38,6 +38,9 @@ type Settings struct {
 	EdgeScroll int `json:"edge_scroll"`
 	// Миникарта свёрнута (по умолчанию показана).
 	MinimapOff bool `json:"minimap_off"`
+	// Чек-лист «Первые шаги»: маска выполненных пунктов (бит — номер пункта) и «больше не показывать».
+	Tutorial     int  `json:"tutorial"`
+	TutorialDone bool `json:"tutorial_done"`
 }
 
 // Значения Settings.EdgeScroll.
@@ -123,6 +126,7 @@ func (s *Settings) normalize() {
 	if s.EdgeScroll < edgeAuto || s.EdgeScroll > edgeOff {
 		s.EdgeScroll = edgeAuto
 	}
+	s.Tutorial &= 1<<tutCount - 1
 }
 
 // renderQuality — доля физического разрешения, в которой рисуется кадр.
@@ -490,6 +494,26 @@ func (g *Game) drawSettingsBody(cx, y int) int {
 	note("Авто — только в полном экране.", colDim)
 	y += gap - 4
 
+	section("Чек-лист «Первые шаги»")
+	row(2, 130, 8, func(i, x int) bool {
+		show := i == 0
+		lbl := "Показывать"
+		if !show {
+			lbl = "Скрыть"
+		}
+		if u.ButtonState(x, y, 130, 32, lbl, show == !g.set.TutorialDone, true) {
+			if show && g.set.TutorialDone {
+				g.set.Tutorial = 0 // список возвращается с чистого листа
+				g.tutInit = false
+			}
+			g.set.TutorialDone = !show
+			g.saveSettings()
+		}
+		return false
+	})
+	note("Подсказка в углу партии: что сделать в первые минуты. Пункты отмечаются сами.", colDim)
+	y += gap - 4
+
 	section("Имя игрока в сетевой игре")
 	g.nameField.Draw(u, x0, y, 280, 32)
 	if g.nameField.Text != g.set.PlayerName {
@@ -554,14 +578,14 @@ func (g *Game) setGameMenu(open bool) {
 	}
 	if open {
 		if g.sess.Sandbox() && g.view != nil && !g.view.Pausing && !g.view.TimeLocked {
-			g.sess.Send(sim.Command{Kind: sim.CmdPause, Int: 1})
+			g.send(sim.Command{Kind: sim.CmdPause, Int: 1})
 			g.menuPaused = true
 		}
 		return
 	}
 	if g.menuPaused {
 		g.menuPaused = false
-		g.sess.Send(sim.Command{Kind: sim.CmdPause, Int: 0})
+		g.send(sim.Command{Kind: sim.CmdPause, Int: 0})
 	}
 }
 

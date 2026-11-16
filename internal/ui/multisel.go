@@ -117,7 +117,7 @@ func (g *Game) moveMulti(ids []uint32, wx, wy float64) {
 			ang := float64((k-1)%6)*math.Pi/3 + float64(ring)*0.5
 			dx, dy = math.Cos(ang)*3*float64(ring), math.Sin(ang)*3*float64(ring)
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdMove, ID: id, X: wx + dx, Y: wy + dy})
+		g.send(sim.Command{Kind: sim.CmdMove, ID: id, X: wx + dx, Y: wy + dy})
 	}
 }
 

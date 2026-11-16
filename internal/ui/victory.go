@@ -136,7 +136,7 @@ func (g *Game) drawSurrenderConfirm(cx, y, bw int) {
 	u := &g.ui
 	y = int(g.centerText("Партия будет проиграна: победа достанется противнику. Отменить это нельзя.", cx, float64(y), 560, 15, colText)) + 12
 	if u.Button(cx-bw/2, y, bw, 42, "Сдаться") {
-		g.sess.Send(sim.Command{Kind: sim.CmdSurrender})
+		g.send(sim.Command{Kind: sim.CmdSurrender})
 		g.setGameMenu(false)
 		return
 	}

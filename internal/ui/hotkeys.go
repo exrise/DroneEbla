@@ -22,6 +22,9 @@ import (
 func (g *Game) helpKey() {
 	if inpututil.IsKeyJustPressed(ebiten.KeyF1) {
 		g.helpOpen, g.helpPinned = !g.helpOpen, true
+		if g.helpOpen {
+			g.tutOpen = false // в слоте справа внизу либо подсказка, либо чек-лист
+		}
 	}
 }
 
@@ -32,14 +35,14 @@ func (g *Game) speedKeys() {
 	cur := g.view.MySpeed
 	for k := 1; k <= 5; k++ {
 		if inpututil.IsKeyJustPressed(ebiten.KeyNumpad0 + ebiten.Key(k)) {
-			g.sess.Send(sim.Command{Kind: sim.CmdSpeed, Int: k})
+			g.send(sim.Command{Kind: sim.CmdSpeed, Int: k})
 		}
 	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyBracketLeft) && cur > 1 {
-		g.sess.Send(sim.Command{Kind: sim.CmdSpeed, Int: cur - 1})
+		g.send(sim.Command{Kind: sim.CmdSpeed, Int: cur - 1})
 	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyBracketRight) && cur < 5 {
-		g.sess.Send(sim.Command{Kind: sim.CmdSpeed, Int: cur + 1})
+		g.send(sim.Command{Kind: sim.CmdSpeed, Int: cur + 1})
 	}
 }
 

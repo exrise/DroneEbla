@@ -20,6 +20,7 @@ import (
 func (g *Game) drawInfoPanel() {
 	u := &g.ui
 	v := g.view
+	g.tutorialUpdate()
 	if v.Placement {
 		g.drawPlacementPanel()
 		return
@@ -260,10 +261,10 @@ func (g *Game) buildingInfo(b *sim.Building, x, y, w int) {
 		if b.Repair {
 			r = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdRepair, ID: b.ID, Int: r})
+		g.send(sim.Command{Kind: sim.CmdRepair, ID: b.ID, Int: r})
 	}
 	if u.ButtonState(x+bw+8, y, bw, 24, "Маскировать", b.Masked, !b.Masked) {
-		g.sess.Send(sim.Command{Kind: sim.CmdMask, ID: b.ID})
+		g.send(sim.Command{Kind: sim.CmdMask, ID: b.ID})
 	}
 	u.Tooltip(x+bw+8, y, bw, 24, "Скрывает объект от оптической разведки (спутники, дроны). Радарные спутники видят. Стоимость: "+resText(g.view.Side, data.ToRes(g.cat.Rules.MaskCost)))
 	y += 30
@@ -680,7 +681,7 @@ func (g *Game) confirmStrike() {
 	} else {
 		wps = append([]sim.Pt{}, pts[:len(pts)-1]...)
 	}
-	g.sess.Send(sim.Command{Kind: sim.CmdStrike, ID: g.strike.Source, Item: g.strike.Munition, Count: g.strike.Count, Pts: wps, X: target.X, Y: target.Y, Delay: g.strike.Delay})
+	g.send(sim.Command{Kind: sim.CmdStrike, ID: g.strike.Source, Item: g.strike.Munition, Count: g.strike.Count, Pts: wps, X: target.X, Y: target.Y, Delay: g.strike.Delay})
 	g.mode = modeNone
 	g.strike = strikePlan{}
 }
@@ -716,6 +717,11 @@ func (g *Game) drawHelp() {
 			out = append(out, hl{w, i == 0 && !v.War})
 		}
 	}
+	tut := g.tutEnabled()
+	if tut && g.tutOpen {
+		g.drawTutorial() // чек-лист занимает слот, подсказка по клавишам — кнопка над ним
+		return
+	}
 	// Через 90 секунд (если игрок сам не трогал) плашка сворачивается в маленькую кнопку; F1 — показать снова.
 	if !g.helpPinned && g.helpOpen && time.Since(g.helpStart) > 90*time.Second {
 		g.helpOpen = false
@@ -723,14 +729,25 @@ func (g *Game) drawHelp() {
 	if !g.helpOpen {
 		bw, bh := 150, 28
 		bx, by := u.W-bw-8, u.H-bh-8
+		if tut {
+			u.Panel(bx-6, by-5, bw+12, bh+10) // подложка: кнопки на светлой карте иначе почти не видны
+		}
 		if u.Button(bx, by, bw, bh, "F1 — подсказки") {
 			g.helpOpen, g.helpPinned = true, true
+		}
+		if tut {
+			g.tutButton(bx-tutButtonW-8, by)
 		}
 		return
 	}
 	h := len(out)*18 + 20
 	x, y := u.W-infoW-8, u.H-h-8
-	g.noteRight(y)
+	if tut {
+		g.noteRight(y - 40)
+		g.tutButton(x+infoW-tutButtonW, y-34) // кнопка чек-листа над плашкой
+	} else {
+		g.noteRight(y)
+	}
 	u.Panel(x, y, infoW, h)
 	if u.Button(x+infoW-34, y+6, 26, 26, "×") {
 		g.helpOpen, g.helpPinned = false, true
@@ -816,7 +833,7 @@ func (g *Game) drawPlacementPanel() {
 		if v.Ready {
 			r = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdReady, Int: r})
+		g.send(sim.Command{Kind: sim.CmdReady, Int: r})
 	}
 	st := "Противник расставляет"
 	c := colWarn
@@ -850,7 +867,7 @@ func (g *Game) fireModeButtons(ids []uint32, cur int, x, y, w int) int {
 		}
 		if u.ButtonState(x+m*(bw+4), y, bw, 24, fireModeNames[m], cur == m, len(send) > 0) {
 			for _, id := range send {
-				g.sess.Send(sim.Command{Kind: sim.CmdFireMode, ID: id, Int: m})
+				g.send(sim.Command{Kind: sim.CmdFireMode, ID: id, Int: m})
 			}
 		}
 	}

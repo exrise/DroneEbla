@@ -126,6 +126,10 @@ type Game struct {
 	helpStart      time.Time // когда началась партия (плашка клавиш сворачивается через 90 с)
 	helpPinned     bool      // игрок сам переключил плашку: автосворачивание отключено
 	helpOpen       bool
+	tutOpen        bool      // чек-лист «Первые шаги» раскрыт (иначе кнопка)
+	tutInit        bool      // вид слота справа внизу выбран для этой партии
+	tutPulseTab    int       // вкладка, у которой пульсирует точка после клика по пункту чек-листа
+	tutPulseUntil  time.Time // до какого момента
 	evInit         bool
 	dragging       bool
 	dragX, dragY   int
@@ -747,6 +751,7 @@ func (g *Game) startGame(s netplay.Session) {
 	g.evSeen, g.evInit = 0, false
 	g.autoNext, g.delArm = 0, ""
 	g.helpStart, g.helpPinned, g.helpOpen = time.Now(), false, true
+	g.tutInit, g.tutOpen = false, false
 	g.mm = miniMap{}
 	g.victoryHidden = false
 	g.menuErr = ""
@@ -771,5 +776,6 @@ func (g *Game) quickSave() {
 			writeMeta(p, saveMeta{Mode: g.modeName(v), Side: v.Side, Time: v.Time, Saved: time.Now().Format("02.01 15:04")})
 		}
 		g.toast("Сохранено: " + name)
+		g.tutNote(tutSave, false)
 	}
 }
