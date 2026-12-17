@@ -3,12 +3,19 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/color"
 	"math"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
+
+	"github.com/exrise/droneebla/internal/fsutil"
+	"github.com/exrise/droneebla/internal/netplay"
+	"github.com/exrise/droneebla/internal/sim"
 )
 
 // Settings — настройки экрана; лежат в settings.json рядом с игрой.
@@ -20,7 +27,30 @@ type Settings struct {
 	Quality      float64 `json:"quality"`       // качество отрисовки (доля физического разрешения); 0 — авто
 	GlassOpacity float64 `json:"glass_opacity"` // прозрачность стекла: 0 — почти прозрачное, 1 — плотное; 0,5 — по умолчанию
 	Glass        bool    `json:"glass"`
+	// Голосовые дебаг-комментарии (F8): адрес сервера whisper.cpp на машине хоста и предел длины записи, секунд.
+	WhisperURL  string `json:"whisper_url"`
+	VoiceMaxSec int    `json:"voice_max_sec"`
+	// Сколько новейших журналов партий и папок голосовых заметок хранить в logs; 0 — не чистить.
+	KeepLogs int `json:"keep_logs"`
+	// Имя игрока в сетевой игре (пусто — «Игрок N»).
+	PlayerName string `json:"player_name"`
+	// Прокрутка карты у края окна: 0 — авто (только в полном экране), 1 — включена, 2 — выключена.
+	EdgeScroll int `json:"edge_scroll"`
+	// Миникарта свёрнута (по умолчанию показана).
+	MinimapOff bool `json:"minimap_off"`
+	// Чек-лист «Первые шаги»: маска выполненных пунктов (бит — номер пункта) и «больше не показывать».
+	Tutorial     int  `json:"tutorial"`
+	TutorialDone bool `json:"tutorial_done"`
 }
+
+// Значения Settings.EdgeScroll.
+const (
+	edgeAuto = iota
+	edgeOn
+	edgeOff
+)
+
+var edgeLabels = [3]string{"Авто", "Включена", "Выключена"}
 
 const (
 	minWinW, minWinH = 1280, 720 // меньше окно не делаем
@@ -40,7 +70,8 @@ var winPresets = [][2]int{{1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {
 
 // DefaultSettings — настройки по умолчанию.
 func DefaultSettings() Settings {
-	return Settings{WinW: 1600, WinH: 900, Scale: 0, Glass: true, GlassOpacity: 0.5}
+	return Settings{WinW: 1600, WinH: 900, Scale: 0, Glass: true, GlassOpacity: 0.5,
+		WhisperURL: "http://127.0.0.1:8080", VoiceMaxSec: 40, KeepLogs: 30}
 }
 
 // LoadSettings читает settings.json; при отсутствии или ошибке возвращает значения по умолчанию.
@@ -82,6 +113,20 @@ func (s *Settings) normalize() {
 	if !ok {
 		s.Quality = 0
 	}
+	if strings.TrimSpace(s.WhisperURL) == "" {
+		s.WhisperURL = d.WhisperURL
+	}
+	if s.VoiceMaxSec <= 0 || s.VoiceMaxSec > 45 {
+		s.VoiceMaxSec = d.VoiceMaxSec
+	}
+	if s.KeepLogs < 0 || s.KeepLogs > 100000 {
+		s.KeepLogs = d.KeepLogs
+	}
+	s.PlayerName = netplay.CleanName(s.PlayerName)
+	if s.EdgeScroll < edgeAuto || s.EdgeScroll > edgeOff {
+		s.EdgeScroll = edgeAuto
+	}
+	s.Tutorial &= 1<<tutCount - 1
 }
 
 // renderQuality — доля физического разрешения, в которой рисуется кадр.
@@ -165,22 +210,42 @@ func stepScale(cur float64, up bool) float64 {
 // SetSettings передаёт игре загруженные настройки; окно к этому моменту уже создано с нужным размером.
 func (g *Game) SetSettings(s Settings, path string) {
 	g.set, g.setPath = s, path
+	g.nameField = TextField{Text: s.PlayerName, Max: netplay.MaxNameRunes,
+		Allowed: func(r rune) bool { return r >= 32 && r != 127 }}
+	netplay.PlayerName = s.PlayerName
 	if os.Getenv("DRONEEBLA_FLAT") == "" {
 		g.glass = s.Glass
 	}
 	g.winSeen = [2]int{s.WinW, s.WinH}
 }
 
-func (g *Game) saveSettings() {
-	if g.setPath == "" {
+// settingsWriteEvery — как часто самое большее пишется settings.json (ползунок меняет значение каждый кадр).
+const settingsWriteEvery = 500 * time.Millisecond
+
+// saveSettings помечает настройки изменёнными; на диск они уходят из flushSettings.
+func (g *Game) saveSettings() { g.setDirty = true }
+
+// flushSettings пишет settings.json, если были изменения: не чаще settingsWriteEvery, а при force — сразу
+// (выход из игры). Запись атомарная: сбой посреди записи не портит прежний файл.
+func (g *Game) flushSettings(force bool) {
+	if !g.setDirty || g.setPath == "" {
 		return
 	}
+	if !force && time.Since(g.setWrote) < settingsWriteEvery {
+		return
+	}
+	g.setWrote = time.Now()
 	b, err := json.MarshalIndent(g.set, "", "  ")
 	if err != nil {
 		return
 	}
-	os.WriteFile(g.setPath, b, 0o644)
+	if fsutil.WriteFileAtomic(g.setPath, b, 0o644) == nil {
+		g.setDirty = false
+	}
 }
+
+// Shutdown вызывается при выходе из игры: дописывает на диск всё, что ещё не записано.
+func (g *Game) Shutdown() { g.flushSettings(true) }
 
 func (g *Game) setFullscreen(on bool) {
 	g.set.Fullscreen = on
@@ -416,16 +481,73 @@ func (g *Game) drawSettingsBody(cx, y int) int {
 		g.setGlassOpacity(v)
 	}
 	drawText(u.screen, fmt.Sprintf("%.0f%%", g.set.GlassOpacity*100), float64(cx+menuW/2-6), float64(y+9), 13, colText, 2)
+	y += 32 + gap
+
+	section("Прокрутка карты у края окна")
+	row(len(edgeLabels), 130, 8, func(i, x int) bool {
+		if u.ButtonState(x, y, 130, 32, edgeLabels[i], g.set.EdgeScroll == i, true) {
+			g.set.EdgeScroll = i
+			g.saveSettings()
+		}
+		return false
+	})
+	note("Авто — только в полном экране.", colDim)
+	y += gap - 4
+
+	section("Чек-лист «Первые шаги»")
+	row(2, 130, 8, func(i, x int) bool {
+		show := i == 0
+		lbl := "Показывать"
+		if !show {
+			lbl = "Скрыть"
+		}
+		if u.ButtonState(x, y, 130, 32, lbl, show == !g.set.TutorialDone, true) {
+			if show && g.set.TutorialDone {
+				g.set.Tutorial = 0 // список возвращается с чистого листа
+				g.tutInit = false
+			}
+			g.set.TutorialDone = !show
+			g.saveSettings()
+		}
+		return false
+	})
+	note("Подсказка в углу партии: что сделать в первые минуты. Пункты отмечаются сами.", colDim)
+	y += gap - 4
+
+	section("Имя игрока в сетевой игре")
+	g.nameField.Draw(u, x0, y, 280, 32)
+	if g.nameField.Text != g.set.PlayerName {
+		g.set.PlayerName = g.nameField.Text
+		netplay.PlayerName = g.set.PlayerName
+		g.saveSettings()
+	}
+	drawText(u.screen, "пусто — «Игрок N»", float64(x0+280+14), float64(y+9), 13, colDim, 0)
 	return y + 32 + gap + 4
 }
 
 func (g *Game) drawSettings() {
 	u := &g.ui
 	cx, y := g.menuFrame("Настройки")
-	y = g.drawSettingsBody(cx, y)
-	if u.Button(cx-100, y+4, 200, 42, "Назад") {
+	bottom := g.frameBottom - 60
+	g.drawSettingsScroll(cx, 700, y, bottom)
+	if u.Button(cx-100, bottom+8, 200, 42, "Назад") {
 		g.scene = sceneMenu
 	}
+}
+
+// drawSettingsScroll рисует настройки в прокручиваемой области между top и bottom: на низком экране
+// они не помещаются целиком, тогда справа появляется полоса прокрутки.
+func (g *Game) drawSettingsScroll(cx, panelW, top, bottom int) {
+	u := &g.ui
+	area := image.Rect(cx-panelW/2+8, top-6, cx+panelW/2-8, bottom)
+	sc := g.scrollBegin("settings", area, 40)
+	old := u.screen
+	u.screen = u.sub(area.Min.X, area.Min.Y, area.Dx(), area.Dy())
+	u.clip = area
+	end := g.drawSettingsBody(cx, top-int(sc))
+	u.screen = old
+	u.clip = image.Rectangle{}
+	g.scrollEnd("settings", area, float64(end)+sc-float64(top-6), 0)
 }
 
 // ---------------------------------------------------------------------
@@ -441,9 +563,30 @@ func (u *UI) freezeInput() input {
 	return saved
 }
 
-func (g *Game) toggleGameMenu() {
-	g.menuOpen = !g.menuOpen
-	g.menuPage = 0
+func (g *Game) toggleGameMenu() { g.setGameMenu(!g.menuOpen) }
+
+// setGameMenu открывает или закрывает меню. В одиночной игре и песочнице открытое меню ставит игру на паузу, а при
+// закрытии снимает её, если до этого паузы не было; в сетевой игре время не останавливается.
+func (g *Game) setGameMenu(open bool) {
+	if open == g.menuOpen {
+		return
+	}
+	g.menuOpen, g.menuPage = open, 0
+	if g.sess == nil {
+		g.menuPaused = false
+		return
+	}
+	if open {
+		if g.sess.Sandbox() && g.view != nil && !g.view.Pausing && !g.view.TimeLocked {
+			g.send(sim.Command{Kind: sim.CmdPause, Int: 1})
+			g.menuPaused = true
+		}
+		return
+	}
+	if g.menuPaused {
+		g.menuPaused = false
+		g.send(sim.Command{Kind: sim.CmdPause, Int: 0})
+	}
 }
 
 // drawGameMenu рисует окно меню поверх партии.
@@ -453,8 +596,15 @@ func (g *Game) drawGameMenu() {
 	fillRect(u.screen, 0, 0, float64(u.W), float64(u.H), color.RGBA{0, 0, 0, 120})
 	host := g.sess != nil && g.sess.IsHost()
 	pw, ph := 640, 330
-	if g.menuPage == 1 {
-		ph = 560
+	showSur, okSur, whySur := g.surrenderState()
+	if g.menuPage == 0 && host && showSur {
+		ph = 380 // пятая кнопка
+	}
+	switch g.menuPage {
+	case 1:
+		ph = 740
+	case 2:
+		ph = 380
 	}
 	ph = min(ph, u.H-24)
 	px, py := (u.W-pw)/2, (u.H-ph)/2
@@ -462,21 +612,35 @@ func (g *Game) drawGameMenu() {
 	u.blockUI(px, py, pw, ph)
 	cx := u.W / 2
 	title := "Меню"
-	if g.menuPage == 1 {
+	switch g.menuPage {
+	case 1:
 		title = "Настройки"
+	case 2:
+		title = "Выйти из партии?"
+	case 3:
+		title = "Сдаться?"
 	}
 	drawBold(u.screen, title, float64(cx), float64(py+22), 22, colText, 1)
 	y := py + 70
 	if g.menuPage == 1 {
-		y = g.drawSettingsBody(cx, y)
-		if u.Button(cx-100, y+4, 200, 40, "Назад") {
+		bottom := py + ph - 56
+		g.drawSettingsScroll(cx, pw, y, bottom)
+		if u.Button(cx-100, bottom+6, 200, 40, "Назад") {
 			g.menuPage = 0
 		}
 		return
 	}
 	const bw = 300
+	if g.menuPage == 2 {
+		g.drawExitConfirm(cx, y, bw, host)
+		return
+	}
+	if g.menuPage == 3 {
+		g.drawSurrenderConfirm(cx, y, bw)
+		return
+	}
 	if u.Button(cx-bw/2, y, bw, 42, "Продолжить (Esc)") {
-		g.menuOpen = false
+		g.setGameMenu(false)
 	}
 	y += 50
 	if u.Button(cx-bw/2, y, bw, 42, "Настройки") {
@@ -489,7 +653,58 @@ func (g *Game) drawGameMenu() {
 		}
 		y += 50
 	}
+	if showSur {
+		if u.ButtonState(cx-bw/2, y, bw, 42, "Сдаться", false, okSur) {
+			g.menuPage = 3
+		}
+		if !okSur {
+			u.Tooltip(cx-bw/2, y, bw, 42, whySur)
+		}
+		y += 50
+	}
 	if u.Button(cx-bw/2, y, bw, 42, "Выйти в главное меню") {
+		if v := g.view; v != nil && v.Winner >= 0 {
+			g.leaveGame() // партия окончена: сохранять и спрашивать нечего
+		} else {
+			g.menuPage = 2
+		}
+	}
+}
+
+// drawExitConfirm — подтверждение выхода из партии: хост может сохранить её, чтобы продолжить позже.
+func (g *Game) drawExitConfirm(cx, y, bw int, host bool) {
+	u := &g.ui
+	if !host {
+		y = int(g.centerText("Вы выйдете из партии. Вернуться можно, пока хост продолжает игру.", cx, float64(y), 560, 15, colText)) + 12
+		if u.Button(cx-bw/2, y, bw, 42, "Выйти") {
+			g.leaveGame()
+		}
+		y += 50
+		if u.Button(cx-bw/2, y, bw, 42, "Отмена") {
+			g.menuPage = 0
+		}
+		return
+	}
+	text := "Сохранить партию, чтобы продолжить позже? Кнопка «Продолжить» в главном меню загрузит её."
+	if g.sess != nil && g.sess.Lobby() != nil {
+		text += " Вы хост сетевой игры: остальные игроки будут отключены."
+	}
+	y = int(g.centerText(text, cx, float64(y), 560, 15, colText)) + 12
+	if u.Button(cx-bw/2, y, bw, 42, "Сохранить и выйти") {
+		if e := g.saveOnExit(); e != "" {
+			g.toast("Не удалось сохранить партию: " + e)
+		} else {
+			g.leaveGame()
+		}
+		return
+	}
+	y += 50
+	if u.Button(cx-bw/2, y, bw, 42, "Выйти без сохранения") {
 		g.leaveGame()
+		return
+	}
+	y += 50
+	if u.Button(cx-bw/2, y, bw, 42, "Отмена") {
+		g.menuPage = 0
 	}
 }

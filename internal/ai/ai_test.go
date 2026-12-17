@@ -316,8 +316,8 @@ func TestSmartImportLimits(t *testing.T) {
 		t.Fatalf("богатый бот: резерв %v, порог %v", reserve, below)
 	}
 	reserve, _ = a.smartImportLimits(v, im, 800, 500, 300)
-	if reserve != 150 {
-		t.Fatalf("при нуле ресурса резерв должен упасть до 150, а он %v", reserve)
+	if want := a.cfg.ImportReserveCritical; reserve != want {
+		t.Fatalf("при нуле ресурса резерв должен упасть до %v, а он %v", want, reserve)
 	}
 }
 

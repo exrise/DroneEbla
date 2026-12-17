@@ -11,14 +11,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 
+	"github.com/exrise/droneebla/internal/crash"
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/netplay"
 	"github.com/exrise/droneebla/internal/sim"
+	"github.com/exrise/droneebla/internal/version"
 	"github.com/exrise/droneebla/internal/world"
 )
 
@@ -57,6 +60,8 @@ type toast struct {
 	text  string
 	at    time.Time
 	count int // сколько раз подряд пришло одно и то же сообщение
+	has   bool
+	x, y  float64 // где произошло событие (км); клик по сообщению переносит туда камеру
 }
 
 // Game — ebiten.Game.
@@ -73,13 +78,20 @@ type Game struct {
 	view           *sim.View
 	rend           *MapRenderer
 	cam            Camera
+	camMo          camMotion   // куда едет камера (плавный зум, перелёт, инерция)
+	camT           time.Time   // момент прошлого кадра для плавной камеры
+	frameDT        float64     // секунд с прошлого кадра игры, не больше 0,05
+	dragTr         dragTracker // скорость перетаскивания карты (инерция)
 	tab            int
 	glass          bool // стиль «жидкое стекло»
 	fxFailed       bool
 	menuCheat      bool // галочка «всё открыто» в настройке песочницы
 	set            Settings
 	setPath        string
-	winSeen        [2]int // последний замеченный размер окна и тик, когда он появился
+	nameField      TextField // поле «Имя игрока» в настройках
+	setDirty       bool      // настройки изменены и ещё не записаны на диск
+	setWrote       time.Time // когда settings.json писался в последний раз
+	winSeen        [2]int    // последний замеченный размер окна и тик, когда он появился
 	winSeenAt      int
 	effScale       float64 // масштаб интерфейса, который действует сейчас (1 = 100%)
 	capped         bool    // выбранный масштаб урезан: интерфейс не помещается
@@ -87,10 +99,19 @@ type Game struct {
 	layoutN        int
 	renderScale    float64 // физических пикселей на логическую единицу интерфейса
 	perf           perfStats
-	menuOpen       bool // окно меню в партии
-	menuPage       int  // 0 — меню, 1 — настройки
-	techOpen       bool // открыто окно исследований
-	scroll         map[string]float64
+	menuOpen       bool               // окно меню в партии
+	menuPaused     bool               // меню поставило игру на паузу (снять при закрытии)
+	leftLayer      *ebiten.Image      // прозрачный слой содержимого левой панели (затухание у кромок)
+	menuPage       int                // 0 — меню, 1 — настройки, 2 — подтверждение выхода, 3 — подтверждение капитуляции
+	victoryHidden  bool               // окно итогов скрыто («Смотреть карту»)
+	techOpen       bool               // открыто окно исследований
+	scroll         map[string]float64 // цель прокрутки панелей (пикселей)
+	scrollV        map[string]float64 // показанное смещение: плавно догоняет цель
+	sbGrab         float64            // за какую точку ползунка прокрутки взялись
+	frameBottom    int                // нижний край панели меню (логические единицы)
+	mm             miniMap            // миникарта
+	rightTop       int                // верхний край панелей справа снизу в прошлом кадре
+	rightTopCur    int                // то же в текущем кадре (набирается при рисовании панелей)
 	sel            Selection
 	mode           int
 	buildType      string
@@ -105,6 +126,10 @@ type Game struct {
 	helpStart      time.Time // когда началась партия (плашка клавиш сворачивается через 90 с)
 	helpPinned     bool      // игрок сам переключил плашку: автосворачивание отключено
 	helpOpen       bool
+	tutOpen        bool      // чек-лист «Первые шаги» раскрыт (иначе кнопка)
+	tutInit        bool      // вид слота справа внизу выбран для этой партии
+	tutPulseTab    int       // вкладка, у которой пульсирует точка после клика по пункту чек-листа
+	tutPulseUntil  time.Time // до какого момента
 	evInit         bool
 	dragging       bool
 	dragX, dragY   int
@@ -124,10 +149,18 @@ type Game struct {
 	cycleSeen    map[string]map[uint32]bool
 	autoNext     float64 // игровое время следующего автосохранения (0 — не задано)
 	autoN        int
-	autoBusy     bool
+	autoBusy     atomic.Bool            // фоновое автосохранение ещё пишется
+	autoErr      atomic.Pointer[string] // ошибка автосохранения, ещё не показанная игроку
+	quitReq      bool                   // игрок нажал «Выход»: завершить игру в ближайшем Update
+	contSave     string                 // новейшее сохранение для кнопки «Продолжить» (пусто — нет)
+	contLabel    string                 // его подпись
+	contTick     int                    // тик последней проверки папки сохранений
+	contInit     bool
 	delArm       string          // сохранение, у которого нажато «Удалить» (ждёт подтверждения)
 	multi        map[uint32]bool // групповое выделение юнитов (два и больше)
 	rect         *selRect        // рамка выделения, пока зажата кнопка
+	voice        voiceNote       // голосовой дебаг-комментарий (F8)
+	shotFx       shotFx          // анимация перехватчиков ПВО
 	smooth       smoother        // плавное движение юнитов и боеприпасов между представлениями
 	labels       []image.Rectangle
 	groups       [9][]Selection // контрольные группы (клавиши 1…9)
@@ -144,6 +177,7 @@ type strikePlan struct {
 // New создаёт игру.
 func New(cat *data.Catalog, m *world.MapData, dataDir, saveDir string) *Game {
 	netplay.LogDir = filepath.Join(filepath.Dir(dataDir), "logs")
+	netplay.EmergencyDir = saveDir
 	flat := os.Getenv("DRONEEBLA_FLAT") != "" // отладка: плоский стиль без шейдеров
 	g := &Game{
 		glass: !flat,
@@ -201,12 +235,34 @@ func uiScale(w, h int) float64 {
 	return math.Max(0.85, math.Min(2.5, s))
 }
 
-// Update — сбор ввода.
+// fatal — неисправимая ошибка интерфейса: отчёт, аварийное сохранение партии хоста, окно с сообщением, выход.
+func (g *Game) fatal(where string, r any) {
+	crash.Fatal(where, r, g.emergencySave)
+}
+
+// Update — сбор ввода (паника превращается в отчёт и аварийное сохранение, а не в молчаливое закрытие).
 func (g *Game) Update() error {
+	defer func() {
+		if r := recover(); r != nil {
+			g.fatal("Update", r)
+		}
+	}()
+	return g.update()
+}
+
+func (g *Game) update() error {
+	if g.quitReq || ebiten.IsWindowBeingClosed() {
+		g.quit()
+		return ebiten.Termination
+	}
+	g.flushSettings(false)
 	t0 := time.Now()
 	defer func() { g.perf.updMs = ema(g.perf.updMs, float64(time.Since(t0).Microseconds())/1000) }()
 	in := &g.ui.in
 	in.tick++
+	if crash.TestPanic && in.tick == 120 {
+		panic("намеренный сбой (DRONEEBLA_CRASHTEST)")
+	}
 	cx, cy := ebiten.CursorPosition() // в физических пикселях кадра
 	in.mx, in.my = int(float64(cx)/rs), int(float64(cy)/rs)
 	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
@@ -239,11 +295,20 @@ func (g *Game) resetInput() {
 	in := &g.ui.in
 	in.click, in.rclick, in.dblclick, in.consumed, in.overUI = false, false, false, false, false
 	in.wheel = 0
-	in.chars, in.backspace = in.chars[:0], 0
+	in.chars, in.backspace, in.pasteReq = in.chars[:0], 0, false
 }
 
-// Draw — отрисовка и обработка интерфейса (непосредственный режим).
+// Draw — отрисовка и обработка интерфейса (непосредственный режим); паника обрабатывается, как в Update.
 func (g *Game) Draw(screen *ebiten.Image) {
+	defer func() {
+		if r := recover(); r != nil {
+			g.fatal("Draw", r)
+		}
+	}()
+	g.draw(screen)
+}
+
+func (g *Game) draw(screen *ebiten.Image) {
 	callStats = struct{ rect, stroke, line, circle, disc, text, glyphs, tri int }{}
 	auditCont = image.Rectangle{}
 	t0 := time.Now()
@@ -251,6 +316,7 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	g.ui.screen = screen
 	g.ui.W, g.ui.H = int(float64(screen.Bounds().Dx())/rs), int(float64(screen.Bounds().Dy())/rs)
 	g.ui.glassK = glassTintK(g.set.GlassOpacity)
+	g.ui.tipInstant = g.auto != nil
 	g.fxInit()
 	screen.Fill(colPanel2)
 	if g.scene != sceneGame {
@@ -283,13 +349,18 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	}
 	g.ui.drawTooltip()
 	g.drawPerf()
+	g.drawVoiceIndicator()
+	g.voiceShot(screen)
 	g.resetInput()
 	if g.auto != nil {
 		g.autoShotStep(screen)
 	}
 }
 
-func (g *Game) toast(s string) {
+func (g *Game) toast(s string) { g.toastAt(s, false, 0, 0) }
+
+// toastAt — сообщение с местом события: по клику камера летит туда.
+func (g *Game) toastAt(s string, has bool, x, y float64) {
 	now := time.Now()
 	// Одинаковые сообщения подряд склеиваются в одно со счётчиком.
 	for i := range g.toasts {
@@ -297,10 +368,13 @@ func (g *Game) toast(s string) {
 		if t.text == s && now.Sub(t.at) < toastLife*time.Second {
 			t.count++
 			t.at = now
+			if has {
+				t.has, t.x, t.y = true, x, y
+			}
 			return
 		}
 	}
-	g.toasts = append(g.toasts, toast{text: s, at: now, count: 1})
+	g.toasts = append(g.toasts, toast{text: s, at: now, count: 1, has: has, x: x, y: y})
 	if len(g.toasts) > 8 {
 		g.toasts = g.toasts[len(g.toasts)-8:]
 	}
@@ -320,7 +394,7 @@ func (g *Game) menuFrame(title string) (int, int) {
 	cx := u.W / 2
 	g.drawLogo(float64(cx), 34)
 	drawText(u.screen, "Война на истощение: экономика, дроны и ПВО", float64(cx), 104, 17, colDim, 1)
-	ph := map[int]int{sceneMenu: 580, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 340, sceneLoad: 640, sceneLobby: 520, sceneSettings: 600}[g.scene]
+	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 470, sceneLoad: 640, sceneLobby: 520, sceneSettings: 770}[g.scene]
 	if ph == 0 || ph > u.H-150-24 {
 		ph = u.H - 150 - 24
 	}
@@ -329,7 +403,9 @@ func (g *Game) menuFrame(title string) (int, int) {
 		pw = u.W - 40
 	}
 	u.Panel(cx-pw/2, 144, pw, ph)
+	g.frameBottom = 144 + ph
 	drawBold(u.screen, title, float64(cx), 164, 22, colText, 1)
+	drawText(u.screen, "версия "+version.Version, float64(u.W-14), float64(u.H-24), 12, colDim, 2)
 	return cx, 214
 }
 
@@ -363,6 +439,14 @@ func (g *Game) drawMenu() {
 	u := &g.ui
 	cx, y := g.menuFrame("Главное меню")
 	bw := menuW - 160
+	g.refreshContinue()
+	if g.contSave != "" {
+		if u.Button(cx-bw/2, y, bw, 42, "Продолжить") {
+			g.continueGame()
+		}
+		u.Tooltip(cx-bw/2, y, bw, 42, g.contLabel)
+		y += 50
+	}
 	items := []struct {
 		label string
 		scene int
@@ -384,9 +468,14 @@ func (g *Game) drawMenu() {
 		y += 50
 	}
 	if u.Button(cx-bw/2, y, bw, 42, "Выход") {
-		os.Exit(0)
+		g.quitReq = true
 	}
-	y += 58
+	y += 52
+	if g.menuErr != "" {
+		y = int(g.centerText(g.menuErr, cx, float64(y), menuW, 15, colBad)) + 4
+	} else {
+		y += 6
+	}
 	fy := float64(y)
 	fy = g.centerText("Сетевая игра до 6 игроков (до 3 за сторону) через Radmin VPN: хост создаёт игру, остальные видят его лобби в списке (при необходимости можно ввести IP из Radmin, 26.x.x.x) и выбирают сторону.", cx, fy, menuW, 13, colDim)
 	if fy > float64(u.H-90) {
@@ -538,26 +627,38 @@ func (g *Game) drawSoloSetup() {
 	ty := float64(y + 66)
 	ty = g.centerText("Противоположной стороной управляет компьютер.", cx, ty, menuW, 14, colText)
 	ty = g.centerText("ИИ играет по тем же правилам: видит только то, что видит его разведка, и отдаёт те же приказы. Его настройки — файл ai.json в папке data рядом с игрой.", cx, ty+4, menuW, 13, colDim)
-	by := int(ty) + 30
+	by := int(ty) + 24
 	back, act := g.menuButtons(cx, by, "Начать")
 	if back {
 		g.scene = sceneMenu
 	}
 	if act {
 		w := sim.New(g.cat, g.m, true)
-		g.startGame(netplay.NewSolo(w, g.menuSide))
+		g.startSolo(w, g.menuSide)
 	}
 }
 
+// startSolo запускает одиночную игру.
+func (g *Game) startSolo(w *sim.World, human int) {
+	h := netplay.NewSolo(w, human)
+	g.startGame(h)
+}
+
+// listSaves — файлы сохранений, новейшие первыми (время файла читается один раз на файл).
 func (g *Game) listSaves() []string {
 	files, _ := filepath.Glob(filepath.Join(g.saveDir, "*.sav"))
-	sort.Slice(files, func(a, b int) bool {
-		ia, _ := os.Stat(files[a])
-		ib, _ := os.Stat(files[b])
-		if ia == nil || ib == nil {
-			return files[a] > files[b]
+	mod := make(map[string]time.Time, len(files))
+	for _, f := range files {
+		if st, err := os.Stat(f); err == nil {
+			mod[f] = st.ModTime()
 		}
-		return ia.ModTime().After(ib.ModTime())
+	}
+	sort.Slice(files, func(a, b int) bool {
+		ma, mb := mod[files[a]], mod[files[b]]
+		if !ma.Equal(mb) {
+			return ma.After(mb)
+		}
+		return files[a] > files[b]
 	})
 	return files
 }
@@ -619,7 +720,7 @@ func (g *Game) loadSave(path string, sandbox bool) {
 		return
 	}
 	if sandbox && w.Solo {
-		g.startGame(netplay.NewSolo(w, w.Human))
+		g.startSolo(w, w.Human)
 		return
 	}
 	w.Sandbox, w.Solo = sandbox, false
@@ -641,6 +742,7 @@ func (g *Game) loadSave(path string, sandbox bool) {
 }
 
 func (g *Game) startGame(s netplay.Session) {
+	netplay.WhisperURL = g.set.WhisperURL
 	g.sess = s
 	g.scene = sceneGame
 	g.view = nil
@@ -649,6 +751,9 @@ func (g *Game) startGame(s netplay.Session) {
 	g.evSeen, g.evInit = 0, false
 	g.autoNext, g.delArm = 0, ""
 	g.helpStart, g.helpPinned, g.helpOpen = time.Now(), false, true
+	g.tutInit, g.tutOpen = false, false
+	g.mm = miniMap{}
+	g.victoryHidden = false
 	g.menuErr = ""
 	// Камера на центр карты.
 	x, y := g.m.Project(32.5, 48.8)
@@ -671,5 +776,6 @@ func (g *Game) quickSave() {
 			writeMeta(p, saveMeta{Mode: g.modeName(v), Side: v.Side, Time: v.Time, Saved: time.Now().Format("02.01 15:04")})
 		}
 		g.toast("Сохранено: " + name)
+		g.tutNote(tutSave, false)
 	}
 }

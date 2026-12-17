@@ -37,22 +37,33 @@ func (g *Game) gameKeys() {
 	}
 	if g.menuOpen {
 		if inpututil.IsKeyJustPressed(ebiten.KeyEscape) {
-			g.menuOpen = false
+			g.setGameMenu(false)
 		}
 		return
 	}
 	pan := 600 / g.cam.Z / 60
+	moved := false
 	if ebiten.IsKeyPressed(ebiten.KeyW) || ebiten.IsKeyPressed(ebiten.KeyArrowUp) {
 		g.cam.CY -= pan
+		moved = true
 	}
 	if ebiten.IsKeyPressed(ebiten.KeyS) || ebiten.IsKeyPressed(ebiten.KeyArrowDown) {
 		g.cam.CY += pan
+		moved = true
 	}
 	if ebiten.IsKeyPressed(ebiten.KeyA) || ebiten.IsKeyPressed(ebiten.KeyArrowLeft) {
 		g.cam.CX -= pan
+		moved = true
 	}
 	if ebiten.IsKeyPressed(ebiten.KeyD) || ebiten.IsKeyPressed(ebiten.KeyArrowRight) {
 		g.cam.CX += pan
+		moved = true
+	}
+	if moved { // клавиши перебивают перелёт и инерцию (зум продолжается)
+		g.camMo.fly, g.camMo.vx, g.camMo.vy = false, 0, 0
+		if g.camMo.anchor {
+			g.camMo.awx, g.camMo.awy = g.cam.ToWorld(g.camMo.ax, g.camMo.ay)
+		}
 	}
 	zoomOK := !ctrlHeld() // Ctrl+«+»/«−» меняют масштаб интерфейса
 	if zoomOK && (inpututil.IsKeyJustPressed(ebiten.KeyEqual) || inpututil.IsKeyJustPressed(ebiten.KeyKPAdd)) {
@@ -66,9 +77,13 @@ func (g *Game) gameKeys() {
 		if g.view.Pausing {
 			p = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdPause, Int: p})
+		g.send(sim.Command{Kind: sim.CmdPause, Int: p})
 	}
 	g.speedKeys()
+	g.voiceKeys()
+	if inpututil.IsKeyJustPressed(ebiten.KeyM) && !ctrlHeld() {
+		g.toggleMinimap()
+	}
 	g.helpKey()
 	g.groupKeys()
 	if inpututil.IsKeyJustPressed(ebiten.KeyF) {
@@ -103,20 +118,17 @@ func lockNote(v *sim.View) string {
 	return ""
 }
 
-func (g *Game) zoomAt(k, sx, sy float64) {
-	wx, wy := g.cam.ToWorld(sx, sy)
-	g.cam.Z = math.Max(0.3, math.Min(14, g.cam.Z*k))
-	nx, ny := g.cam.ToWorld(sx, sy)
-	g.cam.CX += wx - nx
-	g.cam.CY += wy - ny
-}
-
 func (g *Game) drawGame() {
 	u := &g.ui
-	if v := g.sess.View(); v != nil {
-		g.view = v
+	t0 := time.Now()
+	v0 := g.sess.View()
+	msgs := g.sess.Messages()
+	g.perf.noteWait(time.Since(t0))
+	g.frameDT = g.camDT(t0)
+	if v0 != nil {
+		g.view = v0
 	}
-	for _, m := range g.sess.Messages() {
+	for _, m := range msgs {
 		g.toast(m)
 	}
 	g.cam.X, g.cam.Y = leftW, topH
@@ -125,6 +137,7 @@ func (g *Game) drawGame() {
 		// Стекло: карта идёт под панели, чтобы их было чем размывать.
 		g.cam.X, g.cam.Y, g.cam.W, g.cam.H = 0, 0, u.W, u.H
 	}
+	g.camMo.step(&g.cam, g.frameDT, g.m.WidthKm(), g.m.HeightKm())
 	if g.view == nil {
 		st := g.sess.Status()
 		if st == "" {
@@ -141,7 +154,10 @@ func (g *Game) drawGame() {
 	for _, e := range v.Events {
 		if e.ID > g.evSeen {
 			if e.Level >= 1 && g.evInit {
-				g.toast(e.Text)
+				g.toastAt(e.Text, e.HasPos, e.X, e.Y)
+			}
+			if e.Level >= 2 && e.HasPos && g.evInit {
+				g.mm.addMark(e.X, e.Y, time.Now())
 			}
 			g.evSeen = e.ID
 		}
@@ -171,11 +187,20 @@ func (g *Game) drawGame() {
 		return
 	}
 	g.drawLeftPanel()
+	if g.rightTop == 0 {
+		g.rightTop = u.H
+	}
+	g.rightTopCur = u.H
 	g.drawInfoPanel()
+	g.rightTop = g.rightTopCur
 	g.drawLayerButtons()
+	g.drawMinimap()
 	g.drawToasts()
 	g.drawTechTree()
 	if st := g.sess.Status(); st != "" {
+		if g.sess.Lost() {
+			st += " — выйдите в главное меню (Esc)"
+		}
 		w := textWidth(st, 15) + 36
 		cx := float64(g.cam.X) + float64(g.cam.W)/2
 		u.plate(cx-w/2, float64(topH+10), w, 34, color.RGBA{120, 30, 20, 235}, colBad)
@@ -197,6 +222,7 @@ func (g *Game) drawGame() {
 	}
 
 	// Ввод карты.
+	g.edgeScroll(g.frameDT)
 	g.mapInput(hov)
 }
 
@@ -206,7 +232,11 @@ func (g *Game) leaveGame() {
 	}
 	g.sess = nil
 	g.view = nil
-	g.menuOpen, g.menuPage = false, 0
+	g.menuOpen, g.menuPage, g.menuPaused = false, 0, false
+	g.camMo.stop()
+	g.dragging = false
+	g.mm = miniMap{}
+	g.victoryHidden = false
 	g.scene = sceneMenu
 }
 
@@ -537,6 +567,7 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 		circle(dst, sx, sy, g.cat.Rules.MainEffortKm*z, color.RGBA{200, 120, 20, 200}, 2)
 		drawTextHalo(dst, "ГЛАВНЫЙ УДАР", sx, sy-g.cat.Rules.MainEffortKm*z-17, 13, color.RGBA{180, 90, 10, 255}, color.White, 1)
 	}
+	g.drawShots(dst, v, now)
 	// Летящие боеприпасы.
 	for _, p := range v.Projs {
 		sx, sy := g.cam.ToScreen(g.smooth.get(true, p.ID, p.X, p.Y, now))
@@ -657,15 +688,23 @@ func (g *Game) mapInput(hov *hoverItem) {
 	// Перетаскивание карты.
 	if g.dragging {
 		if in.down || in.mdown {
+			ox, oy := g.cam.CX, g.cam.CY
+			g.camMo.stop()
 			g.cam.CX = g.dragCX - float64(in.mx-g.dragX)/g.cam.Z
 			g.cam.CY = g.dragCY - float64(in.my-g.dragY)/g.cam.Z
+			clampCam(&g.cam, g.m.WidthKm(), g.m.HeightKm())
+			g.dragTr.note(g.cam.CX-ox, g.cam.CY-oy, g.frameDT, time.Now())
 			return
 		}
 		g.dragging = false
+		vx, vy := g.dragTr.release(time.Now())
+		g.camMo.fling(&g.cam, vx, vy)
 		return
 	}
 	if in.mdown && overMap {
 		g.dragging, g.dragX, g.dragY, g.dragCX, g.dragCY = true, in.mx, in.my, g.cam.CX, g.cam.CY
+		g.dragTr = dragTracker{}
+		g.camMo.stop()
 		return
 	}
 	wx, wy := g.cam.ToWorld(float64(in.mx), float64(in.my))
@@ -692,7 +731,7 @@ func (g *Game) mapInput(hov *hoverItem) {
 				cx, cy := g.m.TileCenter(i%g.m.W, i/g.m.W)
 				pts = append(pts, sim.Pt{X: cx, Y: cy})
 			}
-			g.sess.Send(sim.Command{Kind: sim.CmdFort, Pts: pts})
+			g.send(sim.Command{Kind: sim.CmdFort, Pts: pts})
 			g.fortPainted = nil
 		}
 		return
@@ -725,17 +764,17 @@ func (g *Game) mapInput(hov *hoverItem) {
 	if in.click {
 		switch g.mode {
 		case modeBuild:
-			g.sess.Send(sim.Command{Kind: sim.CmdBuild, Item: g.buildType, X: wx, Y: wy})
+			g.send(sim.Command{Kind: sim.CmdBuild, Item: g.buildType, X: wx, Y: wy})
 			if !ebiten.IsKeyPressed(ebiten.KeyShift) {
 				g.mode = modeNone
 			}
 			return
 		case modeMain:
-			g.sess.Send(sim.Command{Kind: sim.CmdMainEffort, Int: 1, X: wx, Y: wy})
+			g.send(sim.Command{Kind: sim.CmdMainEffort, Int: 1, X: wx, Y: wy})
 			g.mode = modeNone
 			return
 		case modePlace:
-			g.sess.Send(sim.Command{Kind: sim.CmdPlace, Item: g.placeType, X: wx, Y: wy})
+			g.send(sim.Command{Kind: sim.CmdPlace, Item: g.placeType, X: wx, Y: wy})
 			return
 		case modePalantir:
 			p := sim.Pt{X: wx, Y: wy}
@@ -758,6 +797,8 @@ func (g *Game) mapInput(hov *hoverItem) {
 		} else {
 			// Начинаем перетаскивание пустой карты.
 			g.dragging, g.dragX, g.dragY, g.dragCX, g.dragCY = true, in.mx, in.my, g.cam.CX, g.cam.CY
+			g.dragTr = dragTracker{}
+			g.camMo.stop()
 			g.sel = Selection{}
 		}
 		return
@@ -775,14 +816,14 @@ func (g *Game) mapInput(hov *hoverItem) {
 		}
 		if g.view.Placement { // ПКМ по поставленному объекту возвращает его в резерв
 			if hov != nil && (hov.kind == "unit" || hov.kind == "building") {
-				g.sess.Send(sim.Command{Kind: sim.CmdUnplace, ID: hov.id})
+				g.send(sim.Command{Kind: sim.CmdUnplace, ID: hov.id})
 			}
 			return
 		}
 		if ids := g.multiIDs(); ids != nil {
 			g.moveMulti(ids, wx, wy)
 		} else if g.sel.Kind == "unit" {
-			g.sess.Send(sim.Command{Kind: sim.CmdMove, ID: g.sel.ID, X: wx, Y: wy})
+			g.send(sim.Command{Kind: sim.CmdMove, ID: g.sel.ID, X: wx, Y: wy})
 		}
 	}
 }
@@ -938,10 +979,10 @@ func (g *Game) drawTopBar() {
 		vc := colText
 		if key := resStorageKey(i); key != "" {
 			if capK := v.StorageCap[key]; capK > 0 {
-				tip += fmt.Sprintf("\nСклады: %.0f / %.0f", v.Res[i], capK)
+				tip += fmt.Sprintf("\nСклады: %.0f / %.0f (скрытые, неуничтожимые: %.0f)", v.Res[i], capK, v.HiddenCap[key])
 				if v.Res[i] >= 0.98*capK {
 					vc = colWarn
-					tip += "\nСклады полны: излишек сгорает. Постройте склады (вкладка «Стройка») или расходуйте запас."
+					tip += "\nСклады полны: излишек продаётся автоматически. При ударе по складам сгорает запас сверх скрытой вместимости."
 				}
 			}
 		}
@@ -978,7 +1019,7 @@ func (g *Game) drawTopBar() {
 	for k := 5; k >= 1; k-- {
 		lbl := fmt.Sprintf("×%d", int(sim.SpeedMult[k]))
 		if u.ButtonState(rx-34, 35, 34, 24, lbl, v.MySpeed == k, !v.TimeLocked) {
-			g.sess.Send(sim.Command{Kind: sim.CmdSpeed, Int: k})
+			g.send(sim.Command{Kind: sim.CmdSpeed, Int: k})
 		}
 		u.Tooltip(rx-34, 35, 34, 24, fmt.Sprintf("Скорость %d (×%.0f). Клавиши [ и ] (или цифры numpad 1–5).%s", k, sim.SpeedMult[k], lockNote(v)))
 		rx -= 38
@@ -992,7 +1033,7 @@ func (g *Game) drawTopBar() {
 		if v.Pausing {
 			p = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdPause, Int: p})
+		g.send(sim.Command{Kind: sim.CmdPause, Int: p})
 	}
 	if !v.Sandbox {
 		u.Tooltip(rx-100, 35, 100, 24, "Паузой управляет хост. Пробел."+lockNote(v))
@@ -1029,6 +1070,7 @@ func (g *Game) drawLayerButtons() {
 	for _, l := range layers {
 		if u.ButtonState(x, y+7, bw, 24, l.name, g.layers[l.key], true) {
 			g.layers[l.key] = !g.layers[l.key]
+			g.tutNote(tutLayer, false)
 		}
 		u.Tooltip(x, y+7, bw, 24, l.tip)
 		x += bw + gap
@@ -1083,33 +1125,27 @@ func (g *Game) drawToasts() {
 		if t.count > 1 {
 			txt = fmt.Sprintf("%s ×%d", t.text, t.count)
 		}
+		// Первые 0,25 с сообщение проявляется.
+		if age < 0.25 {
+			a = uint8(float64(a) * age / 0.25)
+		}
 		w := textWidth(txt, 14) + 28
 		x := float64(leftW) + 18
-		u.plate(x, y, w, 30, withAlpha(color.RGBA{20, 22, 26, 220}, uint8(int(220)*int(a)/255)), withAlpha(colDim, a))
+		border := withAlpha(colDim, a)
+		if t.has {
+			ix, iy, iw, ih := int(x), int(y), int(w), 30
+			u.blockUI(ix, iy, iw, ih)
+			if u.mouseIn(ix, iy, iw, ih) {
+				border = withAlpha(colText, a)
+			}
+			if u.clicked(ix, iy, iw, ih) {
+				g.centerOn(t.x, t.y)
+			}
+		}
+		u.plate(x, y, w, 30, withAlpha(color.RGBA{20, 22, 26, 220}, uint8(int(220)*int(a)/255)), border)
 		drawText(u.screen, txt, x+14, y+7, 14, withAlpha(colText, a), 0)
 		y -= 36
 	}
-}
-
-func (g *Game) drawVictory() {
-	u := &g.ui
-	v := g.view
-	w, h := 560.0, 200.0
-	x, y := float64(u.W)/2-w/2, float64(u.H)/2-h/2
-	u.Panel(int(x), int(y), int(w), int(h))
-	title := "ПОРАЖЕНИЕ"
-	c := colBad
-	if v.Winner == v.Side {
-		title, c = "ПОБЕДА", colGood
-	}
-	drawBold(u.screen, title, x+w/2, y+30, 34, c, 1)
-	for i, l := range wrap(v.WinReason, 16, w-40) {
-		drawText(u.screen, l, x+w/2, y+90+float64(i)*22, 16, colText, 1)
-	}
-	if u.Button(int(x+w/2-90), int(y+h-50), 180, 34, "В главное меню") {
-		g.leaveGame()
-	}
-	u.blockUI(int(x), int(y), int(w), int(h))
 }
 
 func capFirst(s string) string {
@@ -1188,6 +1224,9 @@ func (g *Game) moneyTip(i int) string {
 	ip := v.IncomeParts
 	tip := fmt.Sprintf("%s: %s, чистое изменение %s в час", data.ResName(i, v.Side), m(v.Res[i]), m(v.Rates[i]))
 	tip += fmt.Sprintf("\n\nДоход %s в час (до общего множителя):\n  база %s, города %s, торговые склады %s, экспорт %s", m(v.Income), m(ip.Base), m(ip.Cities), m(ip.Trade), m(ip.Export))
+	if v.SurplusSold >= 0.5 {
+		tip += fmt.Sprintf("\n  продано излишков со складов за партию: %s", m(v.SurplusSold))
+	}
 	if ip.SanctionLoss > 0.5 {
 		tip += fmt.Sprintf("\n  санкции −%s", m(ip.SanctionLoss))
 	}

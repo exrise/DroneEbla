@@ -199,7 +199,7 @@ func (a *AI) frontSmart(w *sim.World, v *sim.View) {
 		}
 		sort.Ints(ids)
 		key := fmt.Sprint(ids)
-		if key != a.lastFort || now-a.lastFortAt >= 120 {
+		if (key != a.lastFort && now-a.lastFortAt >= 60) || now-a.lastFortAt >= 120 {
 			a.cmd(w, sim.Command{Kind: sim.CmdFort, Pts: pts})
 			a.lastFort, a.lastFortAt = key, now
 		}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
+	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 
@@ -57,6 +58,10 @@ func (g *Game) autoShotStep(screen *ebiten.Image) {
 		g.autoSolo(screen)
 		return
 	}
+	if os.Getenv("DRONEEBLA_FX") != "" {
+		g.autoFx(screen)
+		return
+	}
 	if os.Getenv("DRONEEBLA_PERF") != "" {
 		g.autoPerf()
 		return
@@ -67,6 +72,18 @@ func (g *Game) autoShotStep(screen *ebiten.Image) {
 	}
 	if os.Getenv("DRONEEBLA_LOBBY") != "" {
 		g.autoLobby(screen)
+		return
+	}
+	if os.Getenv("DRONEEBLA_EXIT") != "" {
+		g.autoExit(screen)
+		return
+	}
+	if os.Getenv("DRONEEBLA_VICTORY") != "" {
+		g.autoVictory(screen)
+		return
+	}
+	if os.Getenv("DRONEEBLA_TUTORIAL") != "" {
+		g.autoTutorial(screen)
 		return
 	}
 	switch a.step {
@@ -207,7 +224,7 @@ func (g *Game) autoShotStep(screen *ebiten.Image) {
 		g.tab = 6
 	case 240:
 		g.save(screen, "72_palantir_tab")
-		g.sess.Send(sim.Command{Kind: sim.CmdPalantir, Int: 1})
+		g.send(sim.Command{Kind: sim.CmdPalantir, Int: 1})
 		g.startPalantir(&sim.Pt{X: 1000, Y: 1300})
 	case 250:
 		g.save(screen, "73_palantir_panel")
@@ -267,6 +284,87 @@ func (g *Game) autoSolo(screen *ebiten.Image) {
 	a.step++
 }
 
+// autoExit — сценарий выхода (DRONEEBLA_EXIT=1): главное меню с «Продолжить», подтверждение выхода из партии,
+// затем закрытие игры тем же путём, что и крестик окна (хост должен оставить autosave_exit.sav).
+func (g *Game) autoExit(screen *ebiten.Image) {
+	a := g.auto
+	switch a.step {
+	case 0:
+		g.save(screen, "e0_menu")
+		g.startGame(netplay.NewSolo(sim.New(g.cat, g.m, true), 0))
+	case 6:
+		g.menuOpen, g.menuPage = true, 2
+	case 9:
+		g.save(screen, "e1_exit_confirm")
+		g.quitReq = true
+	}
+	a.step++
+}
+
+// autoVictory — сценарий итогов (DRONEEBLA_VICTORY=1): меню с «Сдаться», подтверждение, итоги партии и их скрытие.
+func (g *Game) autoVictory(screen *ebiten.Image) {
+	a := g.auto
+	switch a.step {
+	case 0:
+		g.startGame(netplay.NewSolo(sim.New(g.cat, g.m, true), 0))
+	case 4:
+		h := g.sess.(*netplay.Host)
+		h.Advance(0, func(w *sim.World) { ai.New(g.cat, 0).Place(w) })
+		h.Advance(g.cat.Rules.PrepMinutes+720, func(w *sim.World) {
+			w.Apply(sim.Command{Kind: sim.CmdPosture, Side: 0, Int: sim.PostureOffense})
+		})
+	case 8:
+		g.menuOpen, g.menuPage = true, 0
+	case 10:
+		g.save(screen, "v1_menu_surrender")
+		g.menuPage = 3
+	case 12:
+		g.save(screen, "v2_surrender_confirm")
+		g.menuOpen = false
+		h := g.sess.(*netplay.Host)
+		h.Advance(0, func(w *sim.World) { w.Apply(sim.Command{Kind: sim.CmdSurrender, Side: 1}) })
+		g.view = nil
+	case 15:
+		g.save(screen, "v3_victory")
+		g.victoryHidden = true
+	case 17:
+		g.save(screen, "v4_victory_hidden")
+		os.Exit(0)
+	}
+	a.step++
+}
+
+// autoTutorial — сценарий чек-листа (DRONEEBLA_TUTORIAL=1): список открыт, часть пунктов отмечена,
+// пульсирующая точка у вкладки, свёрнутый вид и подсказка по клавишам с кнопкой списка.
+func (g *Game) autoTutorial(screen *ebiten.Image) {
+	a := g.auto
+	switch a.step {
+	case 0:
+		g.set.Tutorial, g.set.TutorialDone = 0, false
+		g.startGame(netplay.NewSolo(sim.New(g.cat, g.m, true), 0))
+	case 4:
+		h := g.sess.(*netplay.Host)
+		h.Advance(0, func(w *sim.World) { ai.New(g.cat, 0).Place(w) })
+		h.Advance(g.cat.Rules.PrepMinutes+60, func(w *sim.World) {})
+	case 10:
+		g.save(screen, "t1_open")
+		g.tutNote(tutResearch, false)
+		g.tutNote(tutOrder, false)
+		g.tutPulseTab, g.tutPulseUntil = 1, time.Now().Add(time.Minute)
+		g.tab = 1
+	case 14:
+		g.save(screen, "t2_progress")
+		g.tutOpen = false
+	case 17:
+		g.save(screen, "t3_collapsed")
+		g.helpOpen, g.helpPinned = true, true
+	case 20:
+		g.save(screen, "t4_help_with_button")
+		os.Exit(0)
+	}
+	a.step++
+}
+
 // autoLobby — сценарий лобби (DRONEEBLA_LOBBY=1): хост и несколько клиентов.
 func (g *Game) autoLobby(screen *ebiten.Image) {
 	a := g.auto
@@ -313,13 +411,13 @@ func (g *Game) autoSettings(screen *ebiten.Image) {
 		g.startGame(netplay.NewSandbox(sim.New(g.cat, g.m, true), 0))
 	case 14:
 		g.save(screen, "c4_game_100")
-		g.menuOpen = true
+		g.setGameMenu(true)
 	case 17:
 		g.save(screen, "c5_gamemenu")
 		g.menuPage = 1
 	case 20:
 		g.save(screen, "c6_gamemenu_settings")
-		g.menuOpen = false
+		g.setGameMenu(false)
 		g.setScale(0.75)
 	case 24:
 		g.save(screen, "c7_game_75")
@@ -386,7 +484,89 @@ func (g *Game) autoPerf() {
 		}
 		if a.frame-a.mark == 400 {
 			report("партия, 400 кадров")
+			// Нагрузка: одиночная игра с ИИ во время войны на скорости ×8 — кадр не должен ждать симуляцию.
+			g.sess.Close()
+			h := netplay.NewSolo(sim.New(g.cat, g.m, true), 0)
+			g.startGame(h)
+			h.Advance(0, func(w *sim.World) { ai.New(g.cat, 0).Place(w) })
+			h.Advance(g.cat.Rules.PrepMinutes+600, nil)
+			h.Send(sim.Command{Kind: sim.CmdSpeed, Int: 5})
+			g.perf.record, g.perf.waits = true, nil
+			a.mark, a.step = a.frame, 3
+		}
+	case 3:
+		if a.frame-a.mark == 600 {
+			p50, p99, mx := g.perf.waitSummary()
+			fmt.Printf("нагрузка (одиночная, война, ×8), 600 кадров: ожидание симуляции p50 %.2f мс, p99 %.2f мс, макс %.2f мс; кадр %.1f мс, update %.1f мс\n",
+				p50, p99, mx, g.perf.drawMs, g.perf.updMs)
 			os.Exit(0)
 		}
+	}
+}
+
+// autoFx — сценарий DRONEEBLA_FX=1: налёт на Киев, снимки перехватчиков ПВО (силуэт и след) и вкладок санкций и заданий.
+func (g *Game) autoFx(screen *ebiten.Image) {
+	a := g.auto
+	a.step++
+	h, _ := g.sess.(*netplay.Host)
+	switch {
+	case a.step == 1:
+		g.menuSide = 0
+		g.startGame(netplay.NewSandbox(sim.New(g.cat, g.m, true), 0))
+	case a.step == 5:
+		h = g.sess.(*netplay.Host)
+		h.Advance(g.cat.Rules.PrepMinutes+30, nil)
+		h.Advance(1, func(w *sim.World) {
+			var src, tgt *sim.Building
+			for _, b := range w.Buildings {
+				if b.Name == "Севастополь — база ЧФ" {
+					src = b
+				}
+				if b.Name == "Трипольская ТЭС" {
+					tgt = b
+				}
+			}
+			mx, my := w.Map().Project(30.0, 47.5)
+			if e := w.Apply(sim.Command{Kind: sim.CmdStrike, Side: 0, ID: src.ID, Item: "kalibr", Count: 20, Pts: []sim.Pt{{X: mx, Y: my}}, X: tgt.X, Y: tgt.Y}); e != "" {
+				fmt.Println("strike:", e)
+			}
+			w.Sides[0].Escalation = 1500
+		})
+		g.sess.SetSide(1)
+		g.view = nil
+	case a.step > 8 && a.mark < 3 && g.view != nil:
+		if len(g.view.Shots) == 0 {
+			h.Advance(1, nil)
+			if a.step > 600 {
+				os.Exit(2)
+			}
+			return
+		}
+		a.mark, a.step = 3, 2000
+	case a.step > 2000 && a.step < 2100:
+		if len(g.view.Shots) > 0 {
+			sh := g.view.Shots[0]
+			g.cam.CX, g.cam.CY, g.cam.Z = float64(sh.LX), float64(sh.LY), 6
+		}
+		if a.step == 2025 || a.step == 2040 || a.step == 2055 {
+			g.save(screen, fmt.Sprintf("fx_shot_%d", a.step))
+		}
+		if a.step == 2056 {
+			a.step = 1000
+		}
+	case a.step == 1001:
+		g.cam.Z = 1.2
+		g.tab = 8
+	case a.step == 1002:
+		g.save(screen, "fx_tab_ua_missions")
+	case a.step == 1003:
+		g.sess.SetSide(0)
+		g.view = nil
+	case a.step == 1006:
+		g.tab = 8
+	case a.step == 1007:
+		g.save(screen, "fx_tab_ru_sanctions")
+	case a.step == 1009:
+		os.Exit(0)
 	}
 }

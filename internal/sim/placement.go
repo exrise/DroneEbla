@@ -24,7 +24,8 @@ func (w *World) StartPlacement() {
 		kinds[k] = true
 	}
 	var ids []uint32
-	for id, u := range w.Units {
+	for _, u := range w.unitsByID() {
+		id := u.ID
 		if kinds[w.cat.UnitByID[u.Type].Kind] {
 			ids = append(ids, id)
 		}
@@ -38,7 +39,7 @@ func (w *World) StartPlacement() {
 		if ut := w.cat.UnitByID[u.Type]; ut.Interceptor != "" {
 			sd.Stocks[ut.Interceptor] += u.Ready // ракеты вернулись на склад
 		}
-		delete(w.Units, id)
+		w.delUnit(id)
 	}
 	// Стартовые здания выбранных типов (центры подготовки) тоже ставит игрок:
 	// настоящие места остаются подсказками для ИИ.
@@ -47,7 +48,8 @@ func (w *World) StartPlacement() {
 		bkinds[k] = true
 	}
 	var bids []uint32
-	for id, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
+		id := b.ID
 		if bkinds[b.Type] && !b.Placed {
 			bids = append(bids, id)
 		}
@@ -58,7 +60,7 @@ func (w *World) StartPlacement() {
 		sd := w.Sides[b.Side]
 		sd.Reserve[b.Type]++
 		sd.Hints = append(sd.Hints, PlaceHint{Type: b.Type, X: b.X, Y: b.Y})
-		delete(w.Buildings, id)
+		w.delBuilding(id)
 		w.bldSorted = nil
 	}
 	for s := 0; s < 2; s++ {
@@ -125,12 +127,12 @@ func (w *World) unplace(s int, id uint32) string {
 			sd.Stocks[ut.Interceptor] += u.Ready
 		}
 		sd.Reserve[u.Type]++
-		delete(w.Units, id)
+		w.delUnit(id)
 		return ""
 	}
 	if b, ok := w.Buildings[id]; ok && b.Side == s && b.Placed {
 		sd.Reserve[b.Type]++
-		delete(w.Buildings, id)
+		w.delBuilding(id)
 		w.bldSorted = nil
 		return ""
 	}

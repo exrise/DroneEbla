@@ -99,8 +99,15 @@ func (w *World) palantirActive(s int) (bool, string) {
 	if sd.PalPaused {
 		return false, "подписка приостановлена: не хватает денег на плату"
 	}
+	return w.palantirCenter(s)
+}
+
+// palantirCenter — есть ли у стороны целый ЦОД «Палантира» с энергией в области.
+func (w *World) palantirCenter(s int) (bool, string) {
+	def := w.cat.Sides[s].Palantir
+	sd := w.Sides[s]
 	found := false
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s || b.Type != def.Building || !b.Operational() {
 			continue
 		}
@@ -132,7 +139,8 @@ func (w *World) palSourcesAll(s int) map[string][]palSource {
 		}
 	}
 	ids := make([]uint32, 0, len(w.Buildings))
-	for id := range w.Buildings {
+	for _, b__ := range w.buildingsByID() {
+		id := b__.ID
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(a, b int) bool { return ids[a] < ids[b] })
@@ -142,6 +150,9 @@ func (w *World) palSourcesAll(s int) map[string][]palSource {
 			continue
 		}
 		for _, item := range w.LaunchOptions(s, id) {
+			if w.cat.MunitionByID[item].Platform == "tactical" && b.Aircraft["tactical"] < 1 {
+				continue // самолётов-носителей не осталось
+			}
 			out[item] = append(out[item], palSource{id, b.X, b.Y, int(math.Floor(b.Budget))})
 		}
 	}
@@ -385,10 +396,14 @@ func (w *World) palantirView(s int) PalantirView {
 
 // palantirCost списывает плату за подписку. Если денег на очередной шаг не хватает, подписка приостанавливается
 // и возобновляется сама, как только деньги появятся; за 3 часа до исчерпания игрок получает предупреждение.
+// До войны и без работающего ЦОД плата не берётся: «Палантир» в это время ничего не делает.
 func (w *World) palantirCost(s int, dtH float64) {
 	def := w.cat.Sides[s].Palantir
 	sd := w.Sides[s]
-	if def == nil || !sd.PalSub {
+	if def == nil || !sd.PalSub || !w.War() {
+		return
+	}
+	if ok, _ := w.palantirCenter(s); !ok {
 		return
 	}
 	c := def.MoneyH * dtH

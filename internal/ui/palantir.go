@@ -83,7 +83,7 @@ func (g *Game) startPalantirSuggest() {
 	g.mode = modePalantir
 	g.pal.manual = false
 	g.strike = strikePlan{}
-	g.sess.Send(sim.Command{Kind: sim.CmdPalantirSuggest})
+	g.send(sim.Command{Kind: sim.CmdPalantirSuggest})
 	g.pal.sentAt, g.pal.sugAt, g.pal.sel = time.Now(), time.Now(), 0
 }
 
@@ -98,13 +98,14 @@ func (g *Game) drawPalantirSuggest() {
 		h = 140 + rows*66
 	}
 	if pl.Active && time.Since(g.pal.sugAt) > palSuggestRenew {
-		g.sess.Send(sim.Command{Kind: sim.CmdPalantirSuggest})
+		g.send(sim.Command{Kind: sim.CmdPalantirSuggest})
 		g.pal.sugAt = time.Now()
 	}
 	if g.pal.sel > rows {
 		g.pal.sel = 0
 	}
 	x, y := u.W-infoW-8, u.H-h-8
+	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
 	px, py, pw := x+12, y+10, infoW-24
 	drawBold(u.screen, "ИИ «Палантир» предлагает", float64(px), float64(py), 16, colAccent, 0)
@@ -126,11 +127,20 @@ func (g *Game) drawPalantirSuggest() {
 			continue
 		}
 		ry := py + i*66
-		bg := color.RGBA{255, 255, 255, 14}
-		if g.pal.sel == i+1 {
-			bg = color.RGBA{60, 140, 220, 60}
+		sel := g.pal.sel == i+1
+		if u.on {
+			rim, strong := color.RGBA{255, 255, 255, 60}, float32(0)
+			if sel {
+				rim, strong = color.RGBA{120, 170, 255, 160}, 1
+			}
+			u.card(float64(px-4), float64(ry-3), float64(pw+8), 62, rim, strong)
+		} else {
+			bg := color.RGBA{30, 35, 42, 255}
+			if sel {
+				bg = color.RGBA{40, 80, 125, 255}
+			}
+			fillRect(u.screen, float64(px-4), float64(ry-3), float64(pw+8), 62, bg)
 		}
-		fillRect(u.screen, float64(px-4), float64(ry-3), float64(pw+8), 62, bg)
 		if u.clicked(px-4, ry-3, pw-90, 62) {
 			g.pal.sel = i + 1
 		}
@@ -165,7 +175,7 @@ func (g *Game) drawPalantirSuggest() {
 	}
 	bw := (pw - 8) / 3
 	if u.Button(px, by, bw, 30, "Обновить") {
-		g.sess.Send(sim.Command{Kind: sim.CmdPalantirSuggest})
+		g.send(sim.Command{Kind: sim.CmdPalantirSuggest})
 		g.pal.sugAt = time.Now()
 	}
 	if u.Button(px+bw+4, by, bw, 30, "Вручную") {
@@ -193,15 +203,15 @@ func (g *Game) palConfirm() {
 		g.toast("План ещё не рассчитан или невозможен")
 		return
 	}
-	g.sess.Send(sim.Command{Kind: sim.CmdPalantirStrike, Item: p.Munition, Count: p.Count, X: p.Target.X, Y: p.Target.Y, Force: true})
+	g.send(sim.Command{Kind: sim.CmdPalantirStrike, Item: p.Munition, Count: p.Count, X: p.Target.X, Y: p.Target.Y, Force: true})
 	p.sentKey = ""
 	g.mode = modeNone
 }
 
 // palFire отправляет выбранное предложение (игрок видел предупреждения в строке, поэтому неполный залп подтверждён).
 func (g *Game) palFire(p sim.PalProposal) {
-	g.sess.Send(sim.Command{Kind: sim.CmdPalantirStrike, Item: p.Item, Count: p.Count, X: p.X, Y: p.Y, Force: true})
-	g.sess.Send(sim.Command{Kind: sim.CmdPalantirSuggest})
+	g.send(sim.Command{Kind: sim.CmdPalantirStrike, Item: p.Item, Count: p.Count, X: p.X, Y: p.Y, Force: true})
+	g.send(sim.Command{Kind: sim.CmdPalantirSuggest})
 	g.pal.sel, g.pal.sugAt = 0, time.Now()
 }
 
@@ -258,6 +268,7 @@ func (g *Game) drawPalantirPanel() {
 		h = 150
 	}
 	x, y := u.W-infoW-8, u.H-h-8
+	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
 	px, py, pw := x+12, y+10, infoW-24
 	drawBold(u.screen, "ИИ «Палантир» — удар", float64(px), float64(py), 16, colAccent, 0)
@@ -319,7 +330,7 @@ func (g *Game) drawPalantirPanel() {
 	if p.HasT {
 		key := g.palKey()
 		if (key != p.sentKey && time.Since(p.sentAt) > palRefreshEvery) || time.Since(p.sentAt) > palPlanRenew {
-			g.sess.Send(sim.Command{Kind: sim.CmdPalantirPlan, Item: p.Munition, Count: p.Count, X: p.Target.X, Y: p.Target.Y})
+			g.send(sim.Command{Kind: sim.CmdPalantirPlan, Item: p.Munition, Count: p.Count, X: p.Target.X, Y: p.Target.Y})
 			p.sentKey, p.sentAt = key, time.Now()
 		}
 	}
@@ -384,6 +395,7 @@ func (g *Game) palantirBlock(x, y, w int) int {
 	case pl.Sub:
 		y = g.kv("Состояние", "не работает", x, y, w, colBad)
 		y = g.para(pl.Reason, x, y, w, colBad)
+		y = g.para("Плата списывается, только когда ЦОД работает и идёт война.", x, y, w, colDim)
 	default:
 		y = g.kv("Состояние", "нет подписки", x, y, w, colDim)
 	}
@@ -396,7 +408,7 @@ func (g *Game) palantirBlock(x, y, w int) int {
 		if pl.Sub {
 			n = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdPalantir, Int: n})
+		g.send(sim.Command{Kind: sim.CmdPalantir, Int: n})
 	}
 	y += 32
 	if u.ButtonState(x, y, w/2-4, 26, "Предложить удары", g.mode == modePalantir && !g.pal.manual, pl.Active && v.War) {
@@ -406,7 +418,7 @@ func (g *Game) palantirBlock(x, y, w int) int {
 	last := pl.Last
 	ok := pl.Active && v.War && last.Valid
 	if u.ButtonState(x+w/2+4, y, w/2-4, 26, "Повторить удар", false, ok) {
-		g.sess.Send(sim.Command{Kind: sim.CmdPalantirRepeat})
+		g.send(sim.Command{Kind: sim.CmdPalantirRepeat})
 	}
 	if last.Valid {
 		if m := g.cat.MunitionByID[last.Item]; m != nil {

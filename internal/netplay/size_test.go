@@ -21,19 +21,25 @@ func TestViewSize(t *testing.T) {
 	var buf bytes.Buffer
 	fw, _ := flate.NewWriter(&buf, flate.BestSpeed)
 	enc := gob.NewEncoder(fw)
-	var last [4]uint32
-	var sent bool
+	var memo layerMemo
 	v1 := w.BuildView(data.UA, 0)
-	stripSameLayers(v1, &last, &sent)
+	stripSameLayers(v1, &memo)
 	enc.Encode(&Msg{View: v1})
 	fw.Flush()
 	first := buf.Len()
 	buf.Reset()
 	w.Step(1)
+	// Массированный налёт: максимум одновременных выстрелов ПВО.
+	for i := 0; i < 300; i++ {
+		w.Shots = append(w.Shots, sim.Shot{ID: uint32(i + 1), Side: i % 2, Proj: uint32(i), FromX: float64(i), FromY: float64(i) * 2, LX: 3000 + float64(i), LY: 2000, Dur: 0.7})
+	}
 	v2 := w.BuildView(data.UA, 1<<60)
-	stripSameLayers(v2, &last, &sent)
+	stripSameLayers(v2, &memo)
 	if v2.SameLayers&1 == 0 {
 		t.Fatal("слой владельцев не менялся — должен быть пропущен")
+	}
+	if v1.Owner == nil {
+		t.Fatal("первое представление должно нести слой владельцев")
 	}
 	enc.Encode(&Msg{View: v2})
 	fw.Flush()

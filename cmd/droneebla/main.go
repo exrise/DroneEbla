@@ -2,7 +2,11 @@
 package main
 
 import (
+	"bytes"
+	_ "embed"
 	"fmt"
+	"image"
+	"image/png"
 	"log"
 	"os"
 	"path/filepath"
@@ -11,12 +15,23 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 
+	"github.com/exrise/droneebla/internal/crash"
 	"github.com/exrise/droneebla/internal/data"
+	"github.com/exrise/droneebla/internal/netplay"
 	"github.com/exrise/droneebla/internal/ui"
+	"github.com/exrise/droneebla/internal/version"
 	"github.com/exrise/droneebla/internal/world"
 )
 
+//go:embed icon.png
+var iconPNG []byte
+
 func main() {
+	defer func() {
+		if r := recover(); r != nil {
+			crash.Fatal("запуск", r, nil)
+		}
+	}()
 	exe, err := os.Executable()
 	if err != nil {
 		exe = "."
@@ -27,13 +42,21 @@ func main() {
 	}
 	dataDir := filepath.Join(dir, "data")
 	saveDir := filepath.Join(dir, "saves")
-	updated, kept, _ := data.SyncDir(dataDir)
-	writeReadme(dataDir)
 
-	logf, _ := os.OpenFile(filepath.Join(dir, "attrition.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if logf != nil {
+	// Журнал и отчёты об ошибках — до всего остального, чтобы любой сбой запуска оставил след.
+	logPath := filepath.Join(dir, "attrition.log")
+	if logf, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); logf != nil {
 		log.SetOutput(logf)
 	}
+	log.Printf("Attrition %s запущен", version.Version)
+	prevCrash := crash.Init(dir, logPath)
+
+	updated, kept, syncErr := data.SyncDir(dataDir)
+	if syncErr != nil {
+		log.Printf("Не удалось обновить папку data: %v", syncErr)
+	}
+	writeReadme(dataDir)
+
 	cat, err := data.Load(dataDir)
 	if err != nil {
 		fatal("Ошибка в игровых данных (папка data): " + err.Error())
@@ -43,14 +66,20 @@ func main() {
 		fatal("Ошибка карты: " + err.Error())
 	}
 	ebiten.SetWindowTitle("Attrition — война на истощение")
+	if icon, err := png.Decode(bytes.NewReader(iconPNG)); err == nil {
+		ebiten.SetWindowIcon([]image.Image{icon})
+	}
 	settingsPath := filepath.Join(dir, "settings.json")
 	st := ui.LoadSettings(settingsPath)
+	netplay.KeepLogs = st.KeepLogs
 	if mon := ebiten.Monitor(); mon != nil {
 		st.FitToMonitor(mon.Size())
 	}
 	ebiten.SetWindowSize(st.WinW, st.WinH)
 	ebiten.SetFullscreen(st.Fullscreen)
 	ebiten.SetWindowSizeLimits(1280, 720, -1, -1)
+	// Закрытие окна обрабатывает сама игра: хост перед выходом сохраняет партию (ui.Game.quit).
+	ebiten.SetWindowClosingHandled(true)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	ebiten.SetTPS(60)
 	// Страховка: куча Go не должна раздуваться мусором до гигабайт.
@@ -61,13 +90,21 @@ func main() {
 	}
 	g := ui.New(cat, m, dataDir, saveDir)
 	g.SetSettings(st, settingsPath)
+	if syncErr != nil {
+		g.Notice("Не удалось обновить файлы в папке data (" + syncErr.Error() + "): игра использует встроенные значения там, где файлов нет.")
+	}
 	if len(updated) > 0 {
 		g.Notice("Файлы данных обновлены до новой версии: " + strings.Join(updated, ", "))
 	}
 	if len(kept) > 0 {
 		g.Notice("Эти файлы в папке data изменены вами и не обновлялись (новые параметры в них не попали; удалите файл, чтобы получить новую версию): " + strings.Join(kept, ", "))
 	}
-	if err := ebiten.RunGame(g); err != nil {
+	if prevCrash != "" {
+		g.Notice("Прошлый запуск завершился аварийно. Отчёт: " + prevCrash)
+	}
+	err = ebiten.RunGame(g)
+	g.Shutdown()
+	if err != nil {
 		fatal(err.Error())
 	}
 }
@@ -98,8 +135,10 @@ const dataReadme = `Игровые данные Attrition.
 будет отклонено.
 `
 
+// fatal пишет ошибку в журнал, показывает окно с сообщением (игра собрана без консоли) и завершает работу.
 func fatal(msg string) {
 	log.Println(msg)
 	fmt.Fprintln(os.Stderr, msg)
+	crash.Show("Attrition — ошибка", msg)
 	os.Exit(1)
 }

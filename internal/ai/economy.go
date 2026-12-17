@@ -33,6 +33,20 @@ func (a *AI) economy(w *sim.World, v *sim.View) {
 		a.cmd(w, sim.Command{Kind: sim.CmdResFund, Int: lvl})
 	}
 
+	// Затяжная бедность: деньги ниже резерва дольше BrokeHours часов подряд.
+	if money < c.ImportReserve*ms {
+		if a.brokeSince < 0 {
+			a.brokeSince = v.Time
+		}
+	} else {
+		a.brokeSince = -1
+	}
+	brokeH := c.BrokeHours
+	if brokeH <= 0 {
+		brokeH = 6
+	}
+	broke := a.brokeSince >= 0 && v.Time-a.brokeSince >= brokeH*60
+
 	// Госзаказ. Запись вида "новая|старая|самая старая[:N]" — семейство версий:
 	// заказывается лучшая из открытых, заказы худших версий снимаются.
 	orders := append([]sim.Order(nil), v.Orders...)
@@ -59,6 +73,9 @@ func (a *AI) economy(w *sim.World, v *sim.View) {
 		}
 		id := alts[best]
 		if limit := c.StockCap[id]; c.Smart && limit > 0 {
+			if broke {
+				limit *= 0.4 // казна пуста — запасы дешёвых позиций держим скромнее, деньги нужны на людей и мораль
+			}
 			// Дешёвые позиции не копятся сверх колпака: заказ снимается, пока запас не упадёт ниже 60% колпака,
 			// и мощность идёт на ЗУР и ракеты (она делится между позициями поровну).
 			held := v.Stocks[id]
@@ -102,7 +119,7 @@ func (a *AI) economy(w *sim.World, v *sim.View) {
 	if c.Smart && c.ImportParallel > 1 {
 		par = c.ImportParallel // деньги есть — закупки идут пачками, а не по одной в полдня
 	}
-	for _, id := range c.Imports {
+	for _, id := range a.importOrder(v, c.Imports, below) {
 		for _, im := range a.cat.Sides[a.side].Imports {
 			if im.ID != id {
 				continue
@@ -131,7 +148,13 @@ func (a *AI) economy(w *sim.World, v *sim.View) {
 
 	// Излишки топлива и стали (умный режим): продаём за деньги, пока не остался разумный запас.
 	if c.Smart {
-		for k, above := range c.SellAbove {
+		keys := make([]string, 0, len(c.SellAbove))
+		for k := range c.SellAbove {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys) // приказы продажи — в одном и том же порядке
+		for _, k := range keys {
+			above := c.SellAbove[k]
 			for i, rk := range data.ResKeys {
 				if rk == k && v.Res[i] > above {
 					a.cmd(w, sim.Command{Kind: sim.CmdSell, Item: "res:" + k})
@@ -162,9 +185,12 @@ func (a *AI) economy(w *sim.World, v *sim.View) {
 	}
 
 	// Информационная кампания при низкой морали.
-	if v.Morale < c.PropagandaBelow && v.PropReady <= v.Time &&
+	if v.Morale < c.PropagandaBelow && v.PropReady <= v.Time && v.Time >= a.propRetry &&
 		money > sim.PropagandaCost(a.cat.Rules, v.Morale)+200*ms {
-		a.cmd(w, sim.Command{Kind: sim.CmdPropaganda})
+		// Деньги к этому моменту могли уйти на другие приказы цикла: после отказа ждём час.
+		if a.cmd(w, sim.Command{Kind: sim.CmdPropaganda}) != "" {
+			a.propRetry = v.Time + 60
+		}
 	}
 
 	if c.Smart {
@@ -191,6 +217,9 @@ func (a *AI) needItem(v *sim.View, im data.ImportOffer, below float64, pending i
 			own++
 		}
 	}
+	if m := a.cat.MunitionByID[item]; m != nil && m.Kind == "interceptor" {
+		return own+incoming < 40 // зенитные ракеты докупаем, пока запас не опустился ниже одной-двух батарей
+	}
 	return own+incoming < below/75 // для штучных предметов порог в десятки раз меньше
 }
 
@@ -214,7 +243,12 @@ func (a *AI) mobilizeSmart(w *sim.World, v *sim.View, men, money float64) {
 		cheap := mb.Morale >= 0 && mb.Labor <= 0.001
 		switch {
 		case cheap:
-			if money-mb.Money < c.ImportReserve*ms || (mb.Money > 0 && money < c.ContractMoney*ms) {
+			// Бедность не повод оставлять фронт без людей: если людей мало, хватает самой цены меры.
+			if men < a.peakMen*frac {
+				if money < mb.Money {
+					continue
+				}
+			} else if money-mb.Money < c.ImportReserve*ms || (mb.Money > 0 && money < c.ContractMoney*ms) {
 				continue
 			}
 		default:
@@ -306,7 +340,7 @@ func (a *AI) buildWhen(v *sim.View, when string) bool {
 	switch when {
 	case "power_low":
 		return v.Power[0] < v.Power[1]*1.3 || v.Blackout > 0.03
-	case "arsenal_high":
+	case "arsenal_high", "storage_high": // перелив ресурсов теперь продаётся, поэтому расширять склады нужно по арсеналу
 		return v.StorageCap["arsenal"] > 0 && v.ArsenalUsed > 0.85*v.StorageCap["arsenal"]
 	}
 	return true
@@ -406,6 +440,28 @@ func (a *AI) smartImportLimits(v *sim.View, im data.ImportOffer, money, reserve,
 		below = math.Max(below, c.RichElecBelow)
 	}
 	return reserve, below
+}
+
+// importOrder ставит вперёд закупки ресурсов, которых меньше всего относительно порога: когда денег хватает на одну
+// партию, берём то, чего не хватает сильнее (снаряды при нуле), а не то, что стоит раньше в списке ai.json.
+func (a *AI) importOrder(v *sim.View, ids []string, below float64) []string {
+	score := map[string]float64{}
+	for _, id := range ids {
+		score[id] = 1
+		for _, im := range a.cat.Sides[a.side].Imports {
+			if im.ID != id || len(im.Item) <= 4 || im.Item[:4] != "res:" {
+				continue
+			}
+			for i, k := range data.ResKeys {
+				if im.Item == "res:"+k && below > 0 {
+					score[id] = math.Min(1, v.Res[i]/below)
+				}
+			}
+		}
+	}
+	out := append([]string(nil), ids...)
+	sort.SliceStable(out, func(i, j int) bool { return score[out[i]] < score[out[j]] })
+	return out
 }
 
 // cityAnchors — крупные города стороны (опорные точки для заводов), в порядке убывания населения.

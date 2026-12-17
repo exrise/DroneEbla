@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/exrise/droneebla/internal/data"
 )
@@ -12,7 +13,7 @@ import (
 func (w *World) detectRange(s int, radarKm, radarLow float64, class string, stealth float64) float64 {
 	r := radarKm
 	if class == "low" {
-		r *= math.Min(1, radarLow*(1+w.Sides[s].eff("radar_low")))
+		r *= math.Min(1, radarLow)
 	}
 	return r * (1 - stealth)
 }
@@ -37,7 +38,7 @@ func (w *World) tracked(s int, p *Projectile) bool {
 	}
 	// Визуальное и акустическое наблюдение над своей территорией.
 	if m.Class == "low" && w.sideOfPoint(p.X, p.Y) == s {
-		watch := w.cat.Rules.AirWatchKm + w.Sides[s].eff("air_watch")
+		watch := w.cat.Rules.AirWatchKm
 		n := int(math.Ceil(watch / sensorCell))
 		cx, cy := int(math.Floor(p.X/sensorCell)), int(math.Floor(p.Y/sensorCell))
 		for dx := -n; dx <= n; dx++ {
@@ -55,6 +56,7 @@ func (w *World) tracked(s int, p *Projectile) bool {
 
 // airDefense — автоматический перехват.
 func (w *World) airDefense(dtMin float64) {
+	w.ageShots(dtMin)
 	if len(w.Projs) == 0 && len(w.Engs) == 0 {
 		return
 	}
@@ -63,6 +65,9 @@ func (w *World) airDefense(dtMin float64) {
 	for _, e := range w.Engs {
 		e.T -= dtMin
 		if e.T > 0 {
+			if p, ok := w.Projs[e.Proj]; ok {
+				w.trackShot(e.Shot, p)
+			}
 			keep = append(keep, e)
 			continue
 		}
@@ -82,10 +87,13 @@ func (w *World) airDefense(dtMin float64) {
 		}
 		p, ok := w.Projs[e.Proj]
 		if !ok {
+			w.finishShot(e.Shot, false, nil)
 			continue
 		}
 		p.Engaged--
-		if w.rng.Float64() < e.Pk {
+		hit := w.rng.Float64() < e.Pk
+		w.finishShot(e.Shot, hit, p)
+		if hit {
 			m := w.cat.MunitionByID[p.Munition]
 			if w.sideOfPoint(p.X, p.Y) == e.Side && m.Kind != "decoy" {
 				w.addBonus(e.Side, w.branchOf(p.Munition), w.cat.Rules.TrophyPoints)
@@ -93,14 +101,18 @@ func (w *World) airDefense(dtMin float64) {
 			w.addBonus(e.Side, "ad", w.cat.Rules.ExperiencePoints)
 			w.downed(e.Side, p, m.Name)
 			w.groupDone(p.Group, false)
-			delete(w.Projs, p.ID)
+			if p.Side != e.Side && m.Kind != "recon" {
+				w.Sides[e.Side].Stats.Intercepted++
+			}
+			w.delProj(p.ID)
+			w.closeShotsAt(p.ID, p.X, p.Y)
 		}
 	}
 	w.Engs = keep
 
 	// Видимые цели для каждой стороны.
 	var tracks [2][]*Projectile
-	for _, p := range w.Projs {
+	for _, p := range w.projsByID() {
 		if p.Delay > 0 {
 			continue
 		}
@@ -117,7 +129,6 @@ func (w *World) airDefense(dtMin float64) {
 		if ut.Kind != "ad" || u.Busy >= ut.Channels {
 			continue
 		}
-		sd := w.Sides[u.Side]
 		if u.Ready < 1 {
 			continue
 		}
@@ -159,13 +170,23 @@ func (w *World) airDefense(dtMin float64) {
 			m := w.cat.MunitionByID[p.Munition]
 			pk := ut.PkHigh
 			if m.Class == "low" {
-				pk = ut.PkLow + sd.eff("ad_pk_low")
+				pk = ut.PkLow
 			}
-			pk += sd.eff("ad_pk")
 			pk *= 1 - m.Evasion
 			u.Busy++
 			p.Engaged++
-			w.Engs = append(w.Engs, Engagement{AD: u.ID, Proj: p.ID, T: ut.EngageSec / 60, Pk: clamp(pk, 0, 0.98), Side: u.Side})
+			if ut.Interceptor != "" {
+				w.Sides[u.Side].Stats.Interceptors++
+			}
+			kind := ShotSAM
+			switch {
+			case ut.Interceptor == "":
+				kind = ShotGun
+			case strings.HasPrefix(u.Type, "idrone"):
+				kind = ShotDrone
+			}
+			sh := w.newShot(u.Side, kind, u.X, u.Y, u.ID, true, p, ut.EngageSec/60)
+			w.Engs = append(w.Engs, Engagement{AD: u.ID, Proj: p.ID, T: ut.EngageSec / 60, Pk: clamp(pk, 0, 0.98), Side: u.Side, Shot: sh})
 		}
 	}
 	w.fighterIntercepts(tracks)
@@ -175,7 +196,8 @@ func (w *World) airDefense(dtMin float64) {
 // не находятся в зоне поражения вражеской ПВО.
 func (w *World) fighterIntercepts(tracks [2][]*Projectile) {
 	ids := make([]uint32, 0, 16)
-	for id, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
+		id := b.ID
 		if bt := w.cat.BuildingByID[b.Type]; bt.Intercept != nil && b.Aircraft["fighter"] >= 1 {
 			ids = append(ids, id)
 		}
@@ -217,17 +239,19 @@ func (w *World) fighterIntercepts(tracks [2][]*Projectile) {
 				break
 			}
 			sd.Stocks[aam]--
+			sd.Stats.Interceptors++
 			b.Busy++
 			p.Engaged++
-			pk := ic.PkLow + sd.eff("intercept_pk")
-			w.Engs = append(w.Engs, Engagement{Bld: b.ID, Proj: p.ID, T: ic.EngageSec / 60, Pk: clamp(pk, 0, 0.98), Side: b.Side})
+			pk := ic.PkLow
+			sh := w.newShot(b.Side, ShotFighter, b.X, b.Y, b.ID, false, p, ic.EngageSec/60)
+			w.Engs = append(w.Engs, Engagement{Bld: b.ID, Proj: p.ID, T: ic.EngageSec / 60, Pk: clamp(pk, 0, 0.98), Side: b.Side, Shot: sh})
 		}
 	}
 }
 
 // underEnemyAD — аэродром в зоне поражения развёрнутого вражеского ПВО.
 func (w *World) underEnemyAD(b *Building) bool {
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.Side == b.Side || u.State != UnitDeployed {
 			continue
 		}
@@ -249,6 +273,12 @@ func (w *World) downed(by int, p *Projectile, name string) {
 	if m.Kind == "recon" {
 		w.LogAt(p.Side, 1, fmt.Sprintf("Потерян разведчик: %s", name), p.X, p.Y)
 	}
+	if p.Side != by {
+		w.missionDowned(by, m)
+		if m.Kind != "decoy" && m.Kind != "recon" {
+			w.waveEvent(by, true)
+		}
+	}
 }
 
 func sortedUnits(m map[uint32]*Unit) []*Unit {
@@ -258,18 +288,6 @@ func sortedUnits(m map[uint32]*Unit) []*Unit {
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].ID < out[b].ID })
 	return out
-}
-
-// buildingsByID — здания в порядке ID: расчёты экономики не должны зависеть от случайного порядка обхода карты.
-func (w *World) buildingsByID() []*Building {
-	if len(w.bldSorted) != len(w.Buildings) {
-		w.bldSorted = w.bldSorted[:0]
-		for _, b := range w.Buildings {
-			w.bldSorted = append(w.bldSorted, b)
-		}
-		sort.Slice(w.bldSorted, func(a, b int) bool { return w.bldSorted[a].ID < w.bldSorted[b].ID })
-	}
-	return w.bldSorted
 }
 
 // sensorCell — размер ячейки сетки наблюдательных постов, км.
@@ -294,7 +312,7 @@ func (w *World) sensors() *sensorIndex {
 	for s := 0; s < 2; s++ {
 		idx.posts[s] = map[[2]int][]Pt{}
 	}
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.State != UnitDeployed {
 			continue
 		}
@@ -306,10 +324,11 @@ func (w *World) sensors() *sensorIndex {
 		k := [2]int{int(math.Floor(x / sensorCell)), int(math.Floor(y / sensorCell))}
 		idx.posts[s][k] = append(idx.posts[s][k], Pt{x, y})
 	}
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		add(b.Side, b.X, b.Y)
 	}
-	for i, ci := range w.cityAt {
+	for _, i := range w.cityTiles {
+		ci := w.cityAt[i]
 		if s := w.OwnerSide(i); s >= 0 {
 			c := w.m.Cities[ci]
 			add(s, c.X, c.Y)
@@ -328,4 +347,83 @@ func fireAllowed(mode int, m *data.MunitionType) bool {
 		return m.Kind == "ballistic"
 	}
 	return true
+}
+
+// newShot заводит запись о выстреле ПВО для отрисовки; возвращает её номер.
+func (w *World) newShot(side int, kind uint8, fx, fy float64, launcher uint32, unit bool, p *Projectile, durMin float64) uint32 {
+	w.NextShot++
+	w.Shots = append(w.Shots, Shot{ID: w.NextShot, Side: side, Kind: kind, FromX: fx, FromY: fy, LauncherID: launcher, LauncherUnit: unit,
+		Proj: p.ID, LX: p.X, LY: p.Y, Dur: durMin, T0: w.Time})
+	if mx := w.cat.Rules.ShotsMax; len(w.Shots) > mx { // предел: сначала выбрасываем завершённые
+		out := w.Shots[:0]
+		drop := len(w.Shots) - mx
+		for _, s := range w.Shots {
+			if drop > 0 && s.Done {
+				drop--
+				continue
+			}
+			out = append(out, s)
+		}
+		w.Shots = out
+	}
+	return w.NextShot
+}
+
+func (w *World) shotByID(id uint32) *Shot {
+	if id == 0 {
+		return nil
+	}
+	for i := len(w.Shots) - 1; i >= 0; i-- {
+		if w.Shots[i].ID == id {
+			return &w.Shots[i]
+		}
+	}
+	return nil
+}
+
+// trackShot запоминает позицию цели перехвата.
+func (w *World) trackShot(id uint32, p *Projectile) {
+	if s := w.shotByID(id); s != nil {
+		s.LX, s.LY = p.X, p.Y
+	}
+}
+
+// finishShot отмечает исход перехвата (p == nil — цель уже исчезла).
+func (w *World) finishShot(id uint32, hit bool, p *Projectile) {
+	s := w.shotByID(id)
+	if s == nil {
+		return
+	}
+	if p != nil {
+		s.LX, s.LY = p.X, p.Y
+	}
+	s.Done, s.Hit, s.Linger = true, hit, w.cat.Rules.ShotLingerMin
+}
+
+// ageShots удаляет завершённые выстрелы, показанные достаточно долго.
+func (w *World) ageShots(dtMin float64) {
+	if len(w.Shots) == 0 {
+		return
+	}
+	out := w.Shots[:0]
+	for _, s := range w.Shots {
+		if s.Done {
+			s.Linger -= dtMin
+			if s.Linger <= 0 {
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	w.Shots = out
+}
+
+// closeShotsAt закрывает как промах остальные незавершённые перехваты сбитой цели: летать им больше не во что.
+func (w *World) closeShotsAt(proj uint32, x, y float64) {
+	for i := range w.Shots {
+		if s := &w.Shots[i]; s.Proj == proj && !s.Done {
+			s.LX, s.LY = x, y
+			s.Done, s.Hit, s.Linger = true, false, w.cat.Rules.ShotLingerMin
+		}
+	}
 }

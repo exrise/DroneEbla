@@ -7,7 +7,7 @@ func (w *World) research(s int, dtH float64) {
 	sd := w.Sides[s]
 	r := w.cat.Rules
 	rate := r.ResearchBase + float64(sd.ResFund)*1.5
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s {
 			continue
 		}

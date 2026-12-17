@@ -17,7 +17,7 @@ func (w *World) bridgeLinks() []bridgeLink {
 			continue
 		}
 		var id uint32
-		for _, b := range w.Buildings {
+		for _, b := range w.buildingsByID() {
 			if b.Type == "bridge" && b.Name == o.Name && (id == 0 || b.ID < id) {
 				id = b.ID
 			}

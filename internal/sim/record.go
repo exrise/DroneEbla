@@ -207,6 +207,7 @@ func (w *World) recSnapshot() {
 			"front": front, "stocks": stocks, "units": units, "buildings": bld, "orders": orders,
 			"researched": researched, "researching": sd.Research, "res_rate": r1(sd.ResRate), "res_fund": sd.ResFund,
 			"known_contacts": len(sd.Known), "tiles": owned[s+1], "speed": sd.Speed,
+			"spend": sd.SpendRate, "income_parts": sd.IncomeParts, "money_short": sd.MoneyShort,
 		}
 	}
 	w.rec.write("snap", w.Time, map[string]any{"war": w.War(), "sides": sides, "proj": len(w.Projs)})
@@ -218,5 +219,21 @@ func r1(v float64) float64 { return math.Round(v*10) / 10 }
 func (w *World) RecordNote(text string) {
 	if w.rec != nil {
 		w.rec.write("note", w.Time, map[string]any{"text": text})
+	}
+}
+
+// RecordNoteData дописывает в журнал партии заметку с произвольными полями (например, голосовой комментарий игрока).
+func (w *World) RecordNoteData(d map[string]any) {
+	if w.rec != nil {
+		w.rec.write("note", w.Time, d)
+		w.rec.flush()
+	}
+}
+
+// ForceSnapshot вне очереди записывает в журнал срез состояния обеих сторон.
+func (w *World) ForceSnapshot() {
+	w.recSnapshot()
+	if w.rec != nil {
+		w.rec.flush()
 	}
 }

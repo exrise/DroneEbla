@@ -69,6 +69,7 @@ func TestDuel(t *testing.T) {
 		bots[s].Place(w)
 	}
 	var seen [2]uint64
+	escPeak := 0.0
 	line := func(day int) {
 		var b strings.Builder
 		fmt.Fprintf(&b, "сутки %2d:", day)
@@ -100,6 +101,16 @@ func TestDuel(t *testing.T) {
 				sum(st[s].strikes), pct(st[s].reached, st[s].sent), st[s].posture)
 		}
 		t.Log(b.String())
+		ru, ua := w.Sides[data.RU], w.Sides[data.UA]
+		done := 0
+		for _, ok := range ua.AidDone {
+			if ok {
+				done++
+			}
+		}
+		t.Logf("  эскалация РФ: сейчас %.0f (пик за сутки %.0f), ступень %d, санкций введено %d, помощь и задания Украины выполнено %d, провалено %d",
+			ru.Escalation, escPeak, ru.EscLevel, len(ru.SanctionOn), done, len(ua.MissionFail))
+		escPeak = 0
 		if os.Getenv("DRONEEBLA_DUEL_ECON") != "" {
 			for s := 0; s < 2; s++ {
 				sd := w.Sides[s]
@@ -124,6 +135,7 @@ func TestDuel(t *testing.T) {
 	}
 	for k := 1; k <= days*1440 && w.Winner < 0; k++ {
 		w.Step(1)
+		escPeak = max(escPeak, w.Sides[data.RU].Escalation)
 		for s := range bots {
 			bots[s].Tick(w)
 			for _, e := range w.Sides[s].Events {

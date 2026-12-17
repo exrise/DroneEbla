@@ -14,11 +14,26 @@ jobs:
           go-version-file: go.mod
       - name: Зависимости для тестов (X11/GL)
         run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxrandr-dev libxcursor-dev libxinerama-dev libxi-dev libxxf86vm-dev libasound2-dev
+      - name: Проверка (go vet)
+        run: go vet ./...
       - name: Тесты
-        run: go test ./internal/...
+        run: go test ./internal/... -count=1
+      - name: Версия
+        # Номер из internal/version; у сборок не с тега добавляется короткий хеш коммита.
+        run: |
+          VERSION=$(grep -oP 'Version = "\K[^"]+' internal/version/version.go)
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION="${VERSION}+${GITHUB_SHA::7}"; fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
       - name: Сборка Windows
-        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsgui -s -w" -o dist/Attrition.exe ./cmd/droneebla
+        run: |
+          mkdir -p dist/Attrition
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
+            -ldflags "-H windowsgui -s -w -X github.com/exrise/droneebla/internal/version.Version=${VERSION}" \
+            -o dist/Attrition/Attrition.exe ./cmd/droneebla
+          cp README.md dist/Attrition/
+      - name: Архив
+        run: cd dist && zip -r "Attrition-${VERSION}-windows.zip" Attrition
       - uses: actions/upload-artifact@v4
         with:
-          name: Attrition-windows
-          path: dist/Attrition.exe
+          name: Attrition-${{ env.VERSION }}-windows
+          path: dist/Attrition-${{ env.VERSION }}-windows.zip

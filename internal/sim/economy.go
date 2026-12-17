@@ -34,7 +34,8 @@ func (w *World) updatePower() {
 				capT[b.Region] += bt.Transfer * b.frac()
 			}
 		}
-		for i, ci := range w.cityAt {
+		for _, i := range w.cityTiles {
+			ci := w.cityAt[i]
 			if w.OwnerSide(i) != s {
 				continue
 			}
@@ -50,7 +51,8 @@ func (w *World) updatePower() {
 		fr := regionFractions(gen, use, capT)
 		totalGen, totalUse := 0.0, 0.0
 		blackPop, allPop := 0.0, 0.0
-		for k, f := range fr {
+		for _, k := range sortedKeys(fr) {
+			f := fr[k]
 			totalGen += gen[k]
 			totalUse += use[k]
 			sd.RegionPower[k] = f
@@ -80,7 +82,7 @@ func regionFractions(gen, use, capT map[int]float64) map[int]float64 {
 		regions[k] = true
 	}
 	pool, demand := 0.0, 0.0
-	for k := range regions {
+	for _, k := range sortedKeys(regions) {
 		bal := gen[k] - use[k]
 		if bal > 0 {
 			pool += math.Min(bal, capT[k]+baseTransfer)
@@ -164,7 +166,7 @@ func (w *World) calcRequirement(b *Building) float64 {
 	}
 	if bt.NeedNear != "" {
 		best := 0.0
-		for _, o := range w.Buildings {
+		for _, o := range w.buildingsByID() {
 			if o.Side == b.Side && o.Type == bt.NeedNear && dist(o.X, o.Y, b.X, b.Y) <= bt.NearKm {
 				best = math.Max(best, o.frac())
 			}
@@ -227,7 +229,8 @@ func (w *World) economy(dtH float64) {
 		// Доходы: база, города, экспорт.
 		income := def.BaseIncome
 		cityTax, tradeTax := 0.0, 0.0
-		for i, ci := range w.cityAt {
+		for _, i := range w.cityTiles {
+			ci := w.cityAt[i]
 			if w.OwnerSide(i) != s {
 				continue
 			}
@@ -320,6 +323,9 @@ func (w *World) economy(dtH float64) {
 					avail = math.Min(avail, (sd.Res[i]+delta[i])/(cons[i]*k))
 				}
 			}
+			if avail < 1 && cons[data.ResMoney] > 0 && (sd.Res[data.ResMoney]+delta[data.ResMoney])/(cons[data.ResMoney]*k) < 1 {
+				sd.MoneyShort = true // завод недополучил денег на выпуск
+			}
 			k *= clamp(avail, 0, 1)
 			delta.Add(cons, -k)
 			w.spend(s, SpendPlants, cons[data.ResMoney]*k)
@@ -350,13 +356,14 @@ func (w *World) economy(dtH float64) {
 		w.clampStorage(s)
 		// Людской поток на фронт.
 		if w.War() && sd.People > 0 {
-			men := math.Min(def.MenStream*(1+sd.eff("men_stream"))*dtH, sd.People)
+			men := math.Min(def.MenStream*dtH, sd.People)
 			sd.People -= men
 			// При низкой морали часть призванных не доходит до фронта.
 			w.distributeFront(s, "men", men*MoraleLevy(r, sd.Morale))
 		}
 
 		w.production(s, dtH)
+		w.escalationTick(s, dtH)
 		w.enforceArsenal(s)
 		w.construction(s, dtH)
 		w.research(s, dtH)
@@ -451,10 +458,10 @@ func (w *World) production(s int, dtH float64) {
 		} else if !o.Stalled && count[cat] > 0 {
 			o.Progress += sd.Capacity[cat] * dtH / float64(count[cat])
 		}
-		o.Stalled, o.Full = false, false
+		o.Stalled, o.Full, o.Empty = false, false, false
 		for o.Progress >= pts && o.Remaining != 0 {
 			if !w.storageOK(s, o.Item) {
-				o.Stalled = true
+				o.Stalled, o.Empty = true, true
 				o.Progress = pts
 				break
 			}
@@ -552,16 +559,9 @@ func (w *World) deliver(s int, item string, amount float64, via string) {
 // distributeFront раздаёт пополнение по направлениям согласно долям.
 func (w *World) distributeFront(s int, what string, n float64) {
 	sd := w.Sides[s]
-	sum := 0.0
-	for _, a := range sd.DirAlloc {
-		sum += a
-	}
-	if sum <= 0 {
-		sum = 1
-		sd.DirAlloc = uniformAlloc()
-	}
+	alloc, sum := sd.fedDirs()
 	for d := 0; d < NumDir; d++ {
-		k := n * sd.DirAlloc[d] / sum
+		k := n * alloc[d] / sum
 		f := &sd.Dirs[d]
 		switch what {
 		case "men":
@@ -577,16 +577,9 @@ func (w *World) distributeFront(s int, what string, n float64) {
 // distributeFPV раздаёт FPV-дроны по направлениям; power — сила версии (радио 1, оптоволокно, ИИ…).
 func (w *World) distributeFPV(s int, n, power float64) {
 	sd := w.Sides[s]
-	sum := 0.0
-	for _, a := range sd.DirAlloc {
-		sum += a
-	}
-	if sum <= 0 {
-		sum = 1
-		sd.DirAlloc = uniformAlloc()
-	}
+	alloc, sum := sd.fedDirs()
 	for d := 0; d < NumDir; d++ {
-		k := n * sd.DirAlloc[d] / sum
+		k := n * alloc[d] / sum
 		sd.Dirs[d].FPV += k
 		sd.Dirs[d].FPVPow += k * power
 	}
@@ -634,7 +627,7 @@ func (w *World) entryPoint(s int) (float64, float64) {
 // spawnAtBuilding — по очереди работающие здания типа want на своей территории.
 func (w *World) spawnAtBuilding(s int, want string) (float64, float64, bool) {
 	var plants []*Building
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side == s && b.Type == want && b.Operational() && w.sideOfPoint(b.X, b.Y) == s {
 			plants = append(plants, b)
 		}
@@ -684,7 +677,7 @@ func (w *World) repairs(s int, dtH float64) {
 	sd := w.Sides[s]
 	r := w.cat.Rules
 	var list []*Building
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s {
 			continue
 		}
@@ -746,6 +739,9 @@ func (w *World) repairs(s int, dtH float64) {
 		hp := math.Min(b.MaxHP-b.HP, rate*dtH)
 		cost := repairCost(bt, hp/b.MaxHP, r.RepairCostK)
 		if !sd.Res.Covers(cost, 1) {
+			if cost[data.ResMoney] > sd.Res[data.ResMoney] {
+				sd.MoneyShort = true // ремонт встал из-за денег
+			}
 			continue
 		}
 		sd.Res.Add(cost, -1)
@@ -816,6 +812,7 @@ func (w *World) deliveries(s int) {
 	}
 	sd.Deliveries = keep
 
+	w.autoImportTick(s) // автозакупка работает и в подготовительную фазу
 	if !w.War() {
 		return
 	}
@@ -823,8 +820,8 @@ func (w *World) deliveries(s int) {
 		sd.StartAD = w.heavyAD(s)
 	}
 	w.sanctionsTick(s)
+	w.waveTick(s)
 	w.airspaceTick(s)
-	w.autoImportTick(s)
 	w.interceptorStocks(s)
 	h := w.HoursSinceWar()
 	for _, a := range w.cat.Sides[s].Aid {
@@ -852,19 +849,33 @@ func (w *World) deliveries(s int) {
 func (w *World) grantAid(s int, a data.AidPackage, prefix string) {
 	sd := w.Sides[s]
 	sd.AidDone[a.ID] = true
-	for id, n := range a.Items {
-		w.deliver(s, id, n, "entry")
+	name := a.Name
+	if a.Title != "" {
+		name = a.Title
+	}
+	// Грузы помощи, как и импорт, идут через пункты въезда: без энергии и ж/д они ждут (см. deliveries).
+	held := w.importLogistics(s) < importBlockK
+	ids := make([]string, 0, len(a.Items))
+	for id := range a.Items {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if held {
+			sd.Deliveries = append(sd.Deliveries, Delivery{Name: name + ": " + w.cat.ItemName(id), Item: id, Amount: a.Items[id], At: w.Time + 60, Held: true})
+			continue
+		}
+		w.deliver(s, id, a.Items[id], "entry")
 	}
 	if a.Morale > 0 {
 		w.addMorale(s, w.moraleGain(s, "aid", a.Morale))
 	} else {
 		w.addMorale(s, a.Morale)
 	}
-	name := a.Name
-	if a.Title != "" {
-		name = a.Title
-	}
 	w.Log(s, 1, prefix+name)
+	if held && len(ids) > 0 {
+		w.Log(s, 2, "Помощь задержана: пункты въезда без энергии и железной дороги — "+name)
+	}
 }
 
 // morale — изменение морали.
@@ -880,20 +891,26 @@ func (w *World) morale(s int, dtH float64) {
 	} else {
 		d += r.MoraleRecover
 	}
-	if sd.Res[data.ResMoney] < 1 {
+	// Штраф только за неплатежи: встали заводы или ремонт из-за нехватки денег. Пустая казна после трат на госзаказ не наказывается.
+	if sd.MoneyShort {
 		d -= r.MoraleDebt
 	}
+	sd.MoneyShort = false
 	sd.Morale = clamp(sd.Morale+d*dtH, 0, 100)
 	// потери людей
 	if sd.LossAcc > 0 {
-		sd.Morale = clamp(sd.Morale-sd.LossAcc/10*r.MoraleLossPer10k, 0, 100)
+		per10k := r.MoraleLossPer10k
+		if v := w.cat.Sides[s].MoraleLossPer10k; v > 0 {
+			per10k = v
+		}
+		sd.Morale = clamp(sd.Morale-sd.LossAcc/10*per10k, 0, 100)
 		sd.LossAcc = 0
 	}
 }
 
 func (w *World) agentsCost(s int, dtH float64) {
 	sd := w.Sides[s]
-	if sd.AgentFund {
+	if sd.AgentFund && w.War() { // агенты работают только с начала войны
 		c := w.cat.Rules.AgentFundCost * dtH
 		if sd.Res[data.ResMoney] >= c {
 			sd.Res[data.ResMoney] -= c

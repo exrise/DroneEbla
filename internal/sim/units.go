@@ -27,7 +27,7 @@ func (w *World) railNodes(s int) (board, blocked []bool) {
 	board = make([]bool, m.W*m.H)
 	blocked = make([]bool, m.W*m.H)
 	r := w.cat.Rules.RailStationTiles
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s || (b.Type != "rail_station" && b.Type != "rail_hub") {
 			continue
 		}
@@ -66,7 +66,7 @@ func (w *World) railNodes(s int) (board, blocked []bool) {
 func (w *World) railCutAt(s int, x, y float64) bool {
 	m := w.m
 	tx, ty := m.TileAt(x, y)
-	for _, b := range w.Buildings {
+	for _, b := range w.buildingsByID() {
 		if b.Side != s || (b.Type != "rail_station" && b.Type != "rail_hub") || b.Operational() {
 			continue
 		}
@@ -306,8 +306,14 @@ func PathETA(m *world.MapData, r data.Rules, u *Unit, ut *data.UnitType) float64
 
 // units — марш, свёртывание, перезарядка.
 func (w *World) units(dtMin float64) {
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
+		id := u.ID
 		ut := w.cat.UnitByID[u.Type]
+		// Линия фронта ушла: юнит оказался на тайле противника — отходит на свою землю (или гибнет).
+		if i := w.tileOf(u.X, u.Y); i >= 0 && w.m.Terrain[i] == 1 && w.OwnerSide(i) == 1-u.Side {
+			w.retreat(id, u, i)
+			continue
+		}
 		if u.Reload > 0 {
 			u.Reload = math.Max(0, u.Reload-dtMin)
 		}
@@ -326,6 +332,9 @@ func (w *World) units(dtMin float64) {
 		case UnitMoving:
 			if w.deadBridgeAhead(u) {
 				w.bridgeCut(u, ut)
+			}
+			if len(u.Path) > 0 && w.pathLost(u) {
+				w.reroute(u, ut)
 			}
 			left := dtMin
 			for left > 0 && len(u.Path) > 0 {
@@ -368,6 +377,28 @@ func (w *World) units(dtMin float64) {
 			}
 		}
 	}
+}
+
+// pathLost — ближайшая точка маршрута или его конец оказались на земле противника (линия фронта сдвинулась).
+func (w *World) pathLost(u *Unit) bool {
+	for _, t := range []Pt{u.Path[0], u.Path[len(u.Path)-1]} {
+		if i := w.tileOf(t.X, t.Y); i >= 0 && w.OwnerSide(i) == 1-u.Side {
+			return true
+		}
+	}
+	return false
+}
+
+// reroute строит новый путь к прежней цели по своей территории; нет пути — юнит останавливается на своей земле.
+func (w *World) reroute(u *Unit, ut *data.UnitType) {
+	dest := u.Path[len(u.Path)-1]
+	path, rail, wait := w.findPath(u.Side, Pt{u.X, u.Y}, dest, ut.SpeedRoad, ut.SpeedOff, true)
+	if path == nil {
+		u.Path, u.PathRail, u.PathWait = nil, nil, nil
+		w.LogAt(u.Side, 2, "Маршрут перерезан линией фронта: "+ut.Name+" остановлен", u.X, u.Y)
+		return
+	}
+	u.Path, u.PathRail, u.PathWait = path, rail, wait
 }
 
 // railCut заменяет оставшийся путь юнита обычным маршем (рельсы перерезаны ударом).

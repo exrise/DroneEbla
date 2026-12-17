@@ -85,6 +85,12 @@ func Load(override string) (*Catalog, error) {
 	if r.MoraleGainRef <= 0 {
 		r.MoraleGainRef, r.MoraleGainFloor, r.MoraleFatigue, r.MoraleFatigueH, r.MoraleCityRepeat = 50, 0.15, 0.35, 6, 0.25
 	}
+	if r.FrontLossRatioMin <= 0 || r.FrontLossRatioMax <= 0 {
+		r.FrontLossRatioMin, r.FrontLossRatioMax = 0.2, 5
+	}
+	if r.SupplyMin <= 0 {
+		r.SupplyMin = 0.25
+	}
 	if len(r.PlacementKinds) == 0 {
 		r.PlacementKinds = []string{"ad", "radar", "reb", "rtr", "launcher"}
 	}
@@ -92,7 +98,7 @@ func Load(override string) (*Catalog, error) {
 		r.LowInterceptor, r.KeepStockBatch, r.SellKeepMin = 20, 20, 1000
 	}
 	if len(r.SellRate) == 0 {
-		r.SellRate = map[string]float64{"fuel": 0.04, "steel": 0.06}
+		r.SellRate = map[string]float64{"fuel": 0.04, "steel": 0.06, "ammo": 0.07, "electronics": 0.4}
 	}
 	if len(r.Directions) != 4 {
 		r.Directions = []DirAnchor{{"Киев", 30.8, 51.0}, {"Харьков", 36.5, 50.0}, {"Донбасс", 38.2, 48.2}, {"Крым", 35.0, 47.0}}
@@ -124,6 +130,12 @@ func Load(override string) (*Catalog, error) {
 	if r.SocialMinPop <= 0 {
 		r.SocialMinPop, r.SocialCityKm, r.SocialDelayMin, r.SocialDelayMax = 20000, 8, 15, 60
 		r.IntelPoints, r.ForcesPoints = 0.3, 0.5
+	}
+	if r.ShotLingerMin <= 0 {
+		r.ShotLingerMin = 5
+	}
+	if r.ShotsMax <= 0 {
+		r.ShotsMax = 300
 	}
 	if r.AircraftLoss <= 0 {
 		r.AircraftLoss = 0.03
@@ -371,6 +383,26 @@ func (c *Catalog) validate() error {
 				}
 			}
 		}
+		for _, a := range sd.Aid {
+			if err := c.checkMission(SideKeys[s], a); err != nil {
+				return err
+			}
+		}
+		if e := sd.Escalation; e != nil {
+			if e.HalfLifeH <= 0 || len(e.Levels) < 2 || e.Levels[0].Min != 0 {
+				return fmt.Errorf("%s: эскалация: нужен полураспад и не меньше двух уровней, первый с порогом 0", SideKeys[s])
+			}
+			for i := 1; i < len(e.Levels); i++ {
+				if e.Levels[i].Min <= e.Levels[i-1].Min {
+					return fmt.Errorf("%s: эскалация: пороги уровней должны расти", SideKeys[s])
+				}
+			}
+			for b := range e.Weights {
+				if c.BuildingByID[b] == nil {
+					return fmt.Errorf("%s: эскалация: неизвестное здание %s", SideKeys[s], b)
+				}
+			}
+		}
 		for _, p := range sd.Airspace {
 			if len(p.Countries) == 0 {
 				return fmt.Errorf("%s: небо %s: не указаны страны", SideKeys[s], p.ID)
@@ -390,6 +422,10 @@ func (c *Catalog) validate() error {
 			if t := p.Trigger; t != nil {
 				switch t.Kind {
 				case "disable_building", "disable_type", "hit_region", "capture":
+				case "escalation":
+					if sd.Escalation == nil || t.Count < 1 || t.Count >= len(sd.Escalation.Levels) {
+						return fmt.Errorf("%s: санкции %s: уровень эскалации %d вне шкалы", SideKeys[s], p.ID, t.Count)
+					}
 				default:
 					return fmt.Errorf("%s: санкции %s: неизвестное условие %s", SideKeys[s], p.ID, t.Kind)
 				}
@@ -400,6 +436,45 @@ func (c *Catalog) validate() error {
 		if c.BuildingByID[o.Type] == nil {
 			return fmt.Errorf("объект %s: неизвестный тип %s", o.Name, o.Type)
 		}
+	}
+	return nil
+}
+
+// checkMission проверяет задание пакета помощи: вид и цель.
+func (c *Catalog) checkMission(side string, a AidPackage) error {
+	m := a.Mission
+	if m == nil {
+		return nil
+	}
+	switch m.Kind {
+	case "disable_building":
+		for _, o := range c.Objects {
+			if o.Name == m.Target {
+				return nil
+			}
+		}
+		return fmt.Errorf("%s: задание %s: нет объекта «%s»", side, a.ID, m.Target)
+	case "disable_type", "protect":
+		if c.BuildingByID[m.Target] == nil {
+			return fmt.Errorf("%s: задание %s: неизвестный тип здания %s", side, a.ID, m.Target)
+		}
+	case "hit_region":
+		if m.Target != "" && c.BuildingByID[m.Target] == nil {
+			return fmt.Errorf("%s: задание %s: неизвестный тип здания %s", side, a.ID, m.Target)
+		}
+	case "shoot_down":
+		if m.Target == "" || m.Target == "any" {
+			return nil
+		}
+		if mu := c.MunitionByID[m.Target]; mu == nil && m.Target != "drone" && m.Target != "cruise" && m.Target != "ballistic" {
+			return fmt.Errorf("%s: задание %s: неизвестная цель %s", side, a.ID, m.Target)
+		}
+	case "hold", "repel", "recapture":
+	default:
+		return fmt.Errorf("%s: задание %s: неизвестный вид %s", side, a.ID, m.Kind)
+	}
+	if m.Count < 0 || (m.Kind == "protect" || m.Kind == "hold") && m.Hours <= 0 {
+		return fmt.Errorf("%s: задание %s: неверные параметры", side, a.ID)
 	}
 	return nil
 }

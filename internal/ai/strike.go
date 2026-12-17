@@ -55,6 +55,9 @@ func (a *AI) launchers(v *sim.View) []source {
 			if data.SideIndex(m.Side) != a.side || m.Kind == "interceptor" {
 				continue
 			}
+			if m.Platform == "tactical" && b.Aircraft["tactical"] < 1 {
+				continue // самолётов-носителей не осталось
+			}
 			for _, p := range bt.Launch {
 				if p == m.Platform {
 					s.munit = append(s.munit, m.ID)

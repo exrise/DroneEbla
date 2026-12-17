@@ -56,6 +56,8 @@
     {"id": "ua_sapsan", "name": "Сапсан", "branch": "strike", "cost": 280, "line": "ballistic", "step": 1, "unlocks": ["sapsan_launcher", "sapsan"], "desc": "«Сапсан»: в боях с декабря 2025 г."},
     {"id": "ua_idrone", "name": "Sting", "branch": "ad", "cost": 160, "line": "idrone", "step": 1, "unlocks": ["idrone_ua", "m_idrone_ua"], "desc": "Расчёты дронов-перехватчиков Sting (Wild Hornets, 2025) против Шахедов."},
     {"id": "ua_idrone2", "name": "Skyfall P1-SUN", "branch": "ad", "cost": 300, "line": "idrone", "step": 2, "unlocks": ["idrone_ua2", "m_idrone_ua2"], "desc": "Быстрый перехватчик (~350 км/ч), достаёт и реактивные Герани."},
+    {"id": "ua_s300_restore", "name": "Восстановление ракет 5В55", "branch": "ad", "cost": 180, "unlocks": ["m_5v55"], "desc": "Ремонт и продление ресурса ракет С-300 на украинских заводах (с 2024 г.): производство медленное и дорогое."},
+    {"id": "ua_frankenbuk", "name": "FrankenBuk (RIM-7)", "branch": "ad", "cost": 120, "desc": "Бук-М1 стреляет американскими ракетами RIM-7 Sea Sparrow (с 2024 г.): открывает их закупку."},
     {"id": "ua_reb2", "name": "РЭБ «Нота»", "branch": "intel", "cost": 160, "line": "reb", "step": 1, "unlocks": ["reb_ua2"], "desc": "«Нота» (Tritel): РЭБ против дронов, на вооружении."},
     {"id": "ua_shark", "name": "Shark", "branch": "intel", "cost": 70, "line": "recon", "step": 1, "unlocks": ["shark"], "desc": ""},
     {"id": "ua_furia", "name": "Фурия", "branch": "intel", "cost": 140, "line": "recon", "step": 2, "unlocks": ["furia"], "desc": ""},

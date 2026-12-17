@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -19,6 +20,7 @@ import (
 func (g *Game) drawInfoPanel() {
 	u := &g.ui
 	v := g.view
+	g.tutorialUpdate()
 	if v.Placement {
 		g.drawPlacementPanel()
 		return
@@ -45,6 +47,7 @@ func (g *Game) drawInfoPanel() {
 		ih = min(infoH, max(130, g.infoUsed))
 	}
 	x, y := u.W-infoW-8, u.H-ih-8
+	g.noteRight(y)
 	u.Panel(x, y, infoW, ih)
 	old := u.screen
 	u.screen = u.sub(x, y, infoW, ih)
@@ -176,6 +179,20 @@ func (g *Game) buildingInfo(b *sim.Building, x, y, w int) {
 		}
 		y = g.kv("Выпуск (номинал)", s, x, y, w, colText)
 	}
+	if len(bt.Storage) > 0 {
+		sc := b.Scale
+		if sc == 0 {
+			sc = 1
+		}
+		names := map[string]string{"fuel": "топливо", "steel": "сталь", "ammo": "снаряды", "electronics": "электроника", "arsenal": "арсенал"}
+		s := ""
+		for _, k := range []string{"fuel", "steel", "ammo", "electronics", "arsenal"} {
+			if q := bt.Storage[k]; q > 0 {
+				s += fmt.Sprintf("%s %.0f, ", names[k], q*f*sc)
+			}
+		}
+		y = g.kv("Вместимость", strings.TrimSuffix(s, ", "), x, y, w, colText)
+	}
 	for k, c := range bt.Capacity {
 		y = g.kv("Мощность: "+capNames[k], fmt.Sprintf("%.0f очков/ч", c), x, y, w, colText)
 	}
@@ -244,10 +261,10 @@ func (g *Game) buildingInfo(b *sim.Building, x, y, w int) {
 		if b.Repair {
 			r = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdRepair, ID: b.ID, Int: r})
+		g.send(sim.Command{Kind: sim.CmdRepair, ID: b.ID, Int: r})
 	}
 	if u.ButtonState(x+bw+8, y, bw, 24, "Маскировать", b.Masked, !b.Masked) {
-		g.sess.Send(sim.Command{Kind: sim.CmdMask, ID: b.ID})
+		g.send(sim.Command{Kind: sim.CmdMask, ID: b.ID})
 	}
 	u.Tooltip(x+bw+8, y, bw, 24, "Скрывает объект от оптической разведки (спутники, дроны). Радарные спутники видят. Стоимость: "+resText(g.view.Side, data.ToRes(g.cat.Rules.MaskCost)))
 	y += 30
@@ -345,6 +362,25 @@ func (g *Game) sourceBusy(src uint32) string {
 		case un.State != sim.UnitDeployed:
 			return "Не развёрнута: сначала дождитесь развёртывания"
 		}
+		if tx, ty := g.m.TileAt(un.X, un.Y); g.m.In(tx, ty) && int(g.view.Owner[g.m.Idx(tx, ty)])-1 != g.view.Side {
+			return "Пусковая должна стоять на своей территории"
+		}
+	}
+	if b := g.findBuilding(src); b != nil {
+		switch {
+		case !b.Operational():
+			return "Площадка не работает: достройте или отремонтируйте"
+		case b.Budget < 1:
+			return "Пуски ещё не накоплены"
+		}
+	}
+	return ""
+}
+
+// munitionBusy — почему с площадки src нельзя запустить боеприпас id ("" — можно).
+func (g *Game) munitionBusy(src uint32, id string) string {
+	if b := g.findBuilding(src); b != nil && g.cat.MunitionByID[id].Platform == "tactical" && b.Aircraft["tactical"] < 1 {
+		return "На аэродроме не осталось тактической авиации"
 	}
 	return ""
 }
@@ -376,13 +412,17 @@ func (g *Game) launchButtons(src uint32, x, y, w int, note string) {
 		if m.Kind == "recon" {
 			verb = "Разведка"
 		}
-		if u.ButtonState(x, y, w, 24, verb+": "+lbl, false, n >= 1 && v.War && busy == "") {
+		mb := g.munitionBusy(src, id)
+		if u.ButtonState(x, y, w, 24, verb+": "+lbl, false, n >= 1 && v.War && busy == "" && mb == "") {
 			g.mode = modeStrike
 			g.strike = strikePlan{Source: src, Munition: id, Count: 1}
 		}
-		if !v.War {
+		switch {
+		case !v.War:
 			u.Tooltip(x, y, w, 24, "Удары доступны после начала войны")
-		} else {
+		case mb != "":
+			u.Tooltip(x, y, w, 24, mb)
+		default:
 			u.Tooltip(x, y, w, 24, g.itemDesc(id))
 		}
 		y += 28
@@ -598,6 +638,9 @@ func (g *Game) drawStrikePanel() {
 		return
 	}
 	busy := g.sourceBusy(g.strike.Source)
+	if busy == "" {
+		busy = g.munitionBusy(g.strike.Source, g.strike.Munition)
+	}
 	if busy != "" {
 		drawText(u.screen, busy, float64(px), float64(py-18), 13, colWarn, 2)
 	}
@@ -627,6 +670,10 @@ func (g *Game) confirmStrike() {
 		g.toast(b)
 		return
 	}
+	if b := g.munitionBusy(g.strike.Source, g.strike.Munition); b != "" {
+		g.toast(b)
+		return
+	}
 	target := pts[len(pts)-1]
 	var wps []sim.Pt
 	if m.Kind == "recon" {
@@ -634,7 +681,7 @@ func (g *Game) confirmStrike() {
 	} else {
 		wps = append([]sim.Pt{}, pts[:len(pts)-1]...)
 	}
-	g.sess.Send(sim.Command{Kind: sim.CmdStrike, ID: g.strike.Source, Item: g.strike.Munition, Count: g.strike.Count, Pts: wps, X: target.X, Y: target.Y, Delay: g.strike.Delay})
+	g.send(sim.Command{Kind: sim.CmdStrike, ID: g.strike.Source, Item: g.strike.Munition, Count: g.strike.Count, Pts: wps, X: target.X, Y: target.Y, Delay: g.strike.Delay})
 	g.mode = modeNone
 	g.strike = strikePlan{}
 }
@@ -651,8 +698,9 @@ func (g *Game) drawHelp() {
 		"ПКМ — марш юнита, F — пуск (пусковая выбрана)",
 		"Shift+щелчок или Shift+рамка — выбрать несколько юнитов",
 		"Ctrl+1…9 — в группу, 1…9 — выбрать группу",
-		"Пробел — пауза, [ ] — скорость, F5 — сохранить",
+		"Пробел — пауза, [ ] — скорость, F5 — сохранить, F8 — голосовой комментарий",
 		"Esc — меню, F11 — экран, Ctrl+«+»/«−» — масштаб",
+		"M — показать или скрыть миникарту",
 		"F1 — показать или скрыть эту подсказку",
 	}
 	if !v.War {
@@ -669,6 +717,11 @@ func (g *Game) drawHelp() {
 			out = append(out, hl{w, i == 0 && !v.War})
 		}
 	}
+	tut := g.tutEnabled()
+	if tut && g.tutOpen {
+		g.drawTutorial() // чек-лист занимает слот, подсказка по клавишам — кнопка над ним
+		return
+	}
 	// Через 90 секунд (если игрок сам не трогал) плашка сворачивается в маленькую кнопку; F1 — показать снова.
 	if !g.helpPinned && g.helpOpen && time.Since(g.helpStart) > 90*time.Second {
 		g.helpOpen = false
@@ -676,13 +729,25 @@ func (g *Game) drawHelp() {
 	if !g.helpOpen {
 		bw, bh := 150, 28
 		bx, by := u.W-bw-8, u.H-bh-8
+		if tut {
+			u.Panel(bx-6, by-5, bw+12, bh+10) // подложка: кнопки на светлой карте иначе почти не видны
+		}
 		if u.Button(bx, by, bw, bh, "F1 — подсказки") {
 			g.helpOpen, g.helpPinned = true, true
+		}
+		if tut {
+			g.tutButton(bx-tutButtonW-8, by)
 		}
 		return
 	}
 	h := len(out)*18 + 20
 	x, y := u.W-infoW-8, u.H-h-8
+	if tut {
+		g.noteRight(y - 40)
+		g.tutButton(x+infoW-tutButtonW, y-34) // кнопка чек-листа над плашкой
+	} else {
+		g.noteRight(y)
+	}
 	u.Panel(x, y, infoW, h)
 	if u.Button(x+infoW-34, y+6, 26, 26, "×") {
 		g.helpOpen, g.helpPinned = false, true
@@ -729,6 +794,7 @@ func (g *Game) drawPlacementPanel() {
 		h = u.H - topH - 40
 	}
 	x, y := u.W-infoW-8, u.H-h-8
+	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
 	px, py, pw := x+12, y+10, infoW-24
 	drawBold(u.screen, "Расстановка перед стартом", float64(px), float64(py), 16, colAccent, 0)
@@ -767,7 +833,7 @@ func (g *Game) drawPlacementPanel() {
 		if v.Ready {
 			r = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdReady, Int: r})
+		g.send(sim.Command{Kind: sim.CmdReady, Int: r})
 	}
 	st := "Противник расставляет"
 	c := colWarn
@@ -783,18 +849,36 @@ var fireModeNames = [3]string{"Все цели", "Без дронов", "Бал�
 const fireModeTip = "Режим огня комплекса ПВО. «Все цели» — по всему, что видит. «Без дронов» — не тратить ракеты на дроны, разведчиков и ложные цели (дорогие ракеты берегутся для ракет и авиации). «Баллистика» — только по баллистическим ракетам."
 
 // fireModeButtons рисует переключатель режима огня для группы комплексов ПВО; cur — текущий режим (первого).
+// Режим «Баллистика» доступен только комплексам, которые поражают высокие цели (pk_high > 0).
 func (g *Game) fireModeButtons(ids []uint32, cur int, x, y, w int) int {
 	u := &g.ui
+	var high []uint32
+	for _, id := range ids {
+		if un := g.findUnit(id); un != nil && g.cat.UnitByID[un.Type].PkHigh > 0 {
+			high = append(high, id)
+		}
+	}
 	bw := (w - 8) / 3
 	u.rowSize = fitRow(fireModeNames[:], bw, 24)
 	for m := 0; m < 3; m++ {
-		if u.ButtonState(x+m*(bw+4), y, bw, 24, fireModeNames[m], cur == m, true) {
-			for _, id := range ids {
-				g.sess.Send(sim.Command{Kind: sim.CmdFireMode, ID: id, Int: m})
+		send := ids
+		if m == 2 {
+			send = high
+		}
+		if u.ButtonState(x+m*(bw+4), y, bw, 24, fireModeNames[m], cur == m, len(send) > 0) {
+			for _, id := range send {
+				g.send(sim.Command{Kind: sim.CmdFireMode, ID: id, Int: m})
 			}
 		}
 	}
 	u.rowSize = 0
-	u.Tooltip(x, y, w, 24, fireModeTip)
+	tip := fireModeTip
+	switch {
+	case len(high) == 0:
+		tip += "\nЭтот комплекс не бьёт баллистику, поэтому режим «Баллистика» недоступен."
+	case len(high) < len(ids):
+		tip += fmt.Sprintf("\n«Баллистика» включится только у %d из %d комплексов: остальные не бьют высокие цели.", len(high), len(ids))
+	}
+	u.Tooltip(x, y, w, 24, tip)
 	return y + 30
 }

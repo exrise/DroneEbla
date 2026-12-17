@@ -12,7 +12,7 @@ import (
 // не меньше rules.low_interceptor и не меньше четырёх магазинов самого заряженного комплекса.
 func (w *World) lowThresholds(s int) map[string]float64 {
 	out := map[string]float64{}
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.Side != s {
 			continue
 		}
@@ -42,7 +42,7 @@ func (w *World) interceptorStocks(s int) {
 		m := w.cat.MunitionByID[id]
 		stock := sd.Stocks[id]
 		units := 0
-		for _, u := range w.Units {
+		for _, u := range w.unitsByID() {
 			if u.Side == s && w.cat.UnitByID[u.Type].Interceptor == id {
 				units++
 			}
@@ -50,7 +50,7 @@ func (w *World) interceptorStocks(s int) {
 		switch {
 		case stock < 1 && sd.LowAlert[id] < 2:
 			sd.LowAlert[id] = 2
-			w.Log(s, 2, fmt.Sprintf("Кончились ракеты %s: %d комплексов без боезапаса. Закажите в госзаказе или включите автозаказ в «Арсенале»", m.Name, units))
+			w.Log(s, 2, fmt.Sprintf("Кончились ракеты %s: %d комплексов без боезапаса. %s", m.Name, units, w.restockHint(s, id)))
 		case stock <= low[id] && stock >= 1 && sd.LowAlert[id] < 1:
 			sd.LowAlert[id] = 1
 			w.Log(s, 2, fmt.Sprintf("Заканчиваются ракеты %s: осталось %.0f, комплексов %d", m.Name, stock, units))
@@ -70,6 +70,19 @@ func (w *World) interceptorStocks(s int) {
 			}
 		}
 	}
+}
+
+// restockHint — чем пополнить запас боеприпаса id: госзаказ, закупка или только помощь.
+func (w *World) restockHint(s int, id string) string {
+	if w.Sides[s].Unlocked[id] {
+		return "Закажите в госзаказе или включите автозаказ в «Арсенале»"
+	}
+	for _, im := range w.cat.Sides[s].Imports {
+		if im.Item == id && w.ImportAvailable(s, im) {
+			return "Производства нет: закупите во вкладке закупок"
+		}
+	}
+	return "Производства нет: ждите помощи партнёров"
 }
 
 // sell продаёт излишки топлива или стали за деньги (невыгодный курс); не трогает остаток rules.sell_keep_min.
@@ -106,7 +119,7 @@ func (w *World) sell(s int, item string, count int) string {
 // heavyAD — сколько у стороны комплексов тяжёлой ПВО (дорогие зенитные комплексы с ракетами).
 func (w *World) heavyAD(s int) int {
 	n := 0
-	for _, u := range w.Units {
+	for _, u := range w.unitsByID() {
 		if u.Side != s {
 			continue
 		}

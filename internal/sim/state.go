@@ -121,6 +121,32 @@ type Engagement struct {
 	T    float64
 	Pk   float64
 	Side int
+	Shot uint32 // запись Shot для отрисовки перехватчика (0 — нет)
+}
+
+// Виды перехватчиков для отрисовки.
+const (
+	ShotSAM uint8 = iota
+	ShotDrone
+	ShotGun
+	ShotFighter
+)
+
+// Shot — выстрел ПВО: чисто для отображения (исход решает Engagement, генератор случайных чисел здесь не используется).
+// Живёт на время перехвата и ещё ShotLingerMin игровых минут после него.
+type Shot struct {
+	ID           uint32
+	Side         int
+	Kind         uint8
+	FromX, FromY float64
+	LauncherID   uint32
+	LauncherUnit bool // пусковая — юнит (иначе здание-аэродром)
+	Proj         uint32
+	LX, LY       float64 // последняя известная позиция цели
+	Dur          float64 // длительность перехвата, игровых минут
+	T0           float64 // игровое время пуска, мин
+	Done, Hit    bool
+	Linger       float64 // сколько ещё показывать после завершения, игровых минут
 }
 
 // Post — отложенное подтверждение прилёта в соцсетях (появится у атаковавшей стороны).
@@ -154,6 +180,7 @@ type Order struct {
 	Progress  float64
 	Stalled   bool
 	Full      bool // стоит из-за полного арсенала
+	Empty     bool // стоит: техника на хранении кончилась
 }
 
 // Delivery — ожидаемая поставка.
@@ -186,6 +213,9 @@ type Direction struct {
 	Losses                     float64 // потери людей, тыс., накопительно
 	Gained, Lost               int     // тайлов за текущий час
 	GainedH, LostH             int     // тайлов за прошлый час
+	// Reserve — резерв узкого фронта: излишек сверх допустимой плотности копится здесь, а не уходит соседям.
+	// Порядок как в flowIdle: люди, бронетехника, артиллерия, FPV, FPVPow. В бою не участвует.
+	Reserve [5]float64
 }
 
 // Capture — недавний захват тайла (для подсветки на карте).
@@ -201,6 +231,8 @@ type Side struct {
 	Rates          data.Res
 	Morale         float64
 	People         float64
+	IdleFlowLog    float64 // когда в журнал писали о переходе сил с направления без фронта
+	MoneyShort     bool    // за шаг не хватило денег заводам или ремонту (штраф морали «долг»)
 	LaborLoss      float64
 	Stocks         map[string]float64
 	Storage        data.FrontPool
@@ -246,6 +278,10 @@ type Side struct {
 	AirOpen        map[string]bool      // открытые для ударов стороны пакеты воздушного пространства
 	SanctionOn     map[string]bool      // введённые против стороны пакеты санкций
 	SanctionAt     map[string]float64   // когда введён пакет (игровые минуты)
+	Escalation     float64              // индекс эскалации: очки за удары стороны, затухают со временем
+	EscLevel       int                  // ступень индекса на прошлом шаге (для сообщения о повышении)
+	MissionCount   map[string]int       // задания «сбить N» и «отбить налёт»: счётчик
+	Wave           Wave                 // идущая волна налёта на эту сторону
 	Posts          []Post               // отложенные подтверждения прилётов в соцсетях
 	Reserve        map[string]int       // резерв для расстановки перед стартом: тип юнита или здания → штук
 	Hints          []PlaceHint          // где эти юниты стояли по умолчанию (подсказки для ИИ)
@@ -255,6 +291,9 @@ type Side struct {
 	PalSuggest     []PalProposal        // предложения ударов «Палантира»
 	PalSuggestAt   float64
 	StorageCap     map[string]float64 // вместимость складов на последнем шаге (не накапливается, пересчитывается)
+	StorageCapSeen map[string]float64 // вместимость складов на прошлом шаге: падение = удар (сгорает), остальной перелив продаётся
+	SurplusSold    float64            // всего выручено продажей перелива, млн
+	SurplusSoldLog data.Res           // продано перелива с прошлой записи в журнал
 	ArsenalCapSeen float64            // вместимость арсенала на прошлом шаге (для сжигания излишка при ударе)
 	StorageLost    data.Res           // сгоревший сверх вместимости запас с прошлой записи в журнал
 	StorageLogAt   float64
@@ -280,14 +319,17 @@ type Side struct {
 	RegionPower    map[int]float64
 	Power          [2]float64 // генерация, потребление
 	Income         float64
+	Stats          Stats // счётчики партии для экрана итогов
 }
 
 // World — всё состояние партии.
 type World struct {
-	rec           *Recorder   // журнал партии (не сохраняется)
-	strikeEpoch   uint64      // растёт при каждом пуске: сбрасывает кэш расчётов «Палантира» (не сохраняется)
-	bldSorted     []*Building // кэш зданий по ID, сбрасывается при добавлении и удалении (не сохраняется)
-	Time          float64     // игровые минуты с начала партии
+	rec           *Recorder     // журнал партии (не сохраняется)
+	strikeEpoch   uint64        // растёт при каждом пуске: сбрасывает кэш расчётов «Палантира» (не сохраняется)
+	bldSorted     []*Building   // кэш зданий по ID, сбрасывается при добавлении и удалении (не сохраняется)
+	unitSorted    []*Unit       // то же для юнитов
+	projSorted    []*Projectile // то же для боеприпасов
+	Time          float64       // игровые минуты с начала партии
 	PrepEnd       float64
 	Owner         []uint8 // 0 никто, 1 РФ, 2 Украина
 	Fort          []uint8
@@ -297,6 +339,8 @@ type World struct {
 	Buildings     map[uint32]*Building
 	Units         map[uint32]*Unit
 	Projs         map[uint32]*Projectile
+	Shots         []Shot // выстрелы ПВО для отрисовки
+	NextShot      uint32
 	Engs          []Engagement
 	Groups        map[uint32]*StrikeGroup
 	Captures      []Capture
@@ -325,7 +369,10 @@ type World struct {
 	depots      [5][]int // тайлы месторождений по типам
 	kyiv        int      // тайл Киева
 	cityAt      map[int]int
-	frontT      [2][]int // фронтовые тайлы по сторонам (кэш)
+	cityTiles   []int         // ключи cityAt по возрастанию (порядок обхода городов)
+	layerBuf    [2][4][]uint8 // рабочие буферы слоёв представления по сторонам (view.go: viewLayers)
+	layerPub    [2][4][]uint8 // последние опубликованные слои: неизменяемы, делятся между представлениями
+	frontT      [2][]int      // фронтовые тайлы по сторонам (кэш)
 	visible     [2][]bool
 	reqCache    map[uint32]float64
 	sens        sensorIndex
@@ -385,4 +432,10 @@ func (w *World) logAt(side, level int, text string, x, y float64, has bool) {
 // IncomeParts — составляющие дохода стороны в час до общего множителя K.
 type IncomeParts struct {
 	Base, Cities, Trade, Export, SanctionLoss, Industry, K float64
+}
+
+// Wave — идущая волна налёта на сторону: сбито и долетело, пока налёт не стих.
+type Wave struct {
+	Downed, Hits int
+	Last         float64 // время последнего события волны
 }

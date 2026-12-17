@@ -185,14 +185,7 @@ func (g *Game) drawTechTree() {
 	drawText(u.screen, fmt.Sprintf("Скорость: %.1f очков/ч", v.ResRate), float64(px+pw-16), float64(py+38), 14, colDim, 2)
 
 	area := image.Rect(px, py+74, px+pw, py+ph)
-	sc := g.scroll["tech"]
-	if image.Pt(u.in.mx, u.in.my).In(area) && u.in.wheel != 0 {
-		sc -= u.in.wheel * 50
-		u.in.wheel = 0
-	}
-	if sc < 0 {
-		sc = 0
-	}
+	sc := g.scrollBegin("tech", area, 50)
 	old := u.screen
 	u.screen = u.sub(area.Min.X, area.Min.Y, area.Dx(), area.Dy())
 	u.clip = area
@@ -234,7 +227,7 @@ func (g *Game) drawTechTree() {
 	u.screen = old
 	u.clip = image.Rectangle{}
 	content := float64(y - oy)
-	g.scroll["tech"] = math.Min(sc, math.Max(0, content-float64(area.Dy())+20))
+	g.scrollEnd("tech", area, content, 20)
 }
 
 // drawLine рисует название линейки и ряд карточек её версий.
@@ -355,7 +348,7 @@ func (g *Game) drawCard(v *sim.View, c techCard, st, prev []stat, x, y int, area
 		eta := c.tech.Cost / math.Max(v.ResRate, 0.01)
 		lbl := fmt.Sprintf("Изучить · %.0f · ~%s", c.tech.Cost, fmtMin(eta*60))
 		if u.ButtonState(x+7, fy, cardW-14, 22, lbl, false, true) {
-			g.sess.Send(sim.Command{Kind: sim.CmdResearch, Item: c.tech.ID})
+			g.send(sim.Command{Kind: sim.CmdResearch, Item: c.tech.ID})
 		}
 	default:
 		need := ""

@@ -73,9 +73,19 @@ func (w *World) Apply(c Command) string {
 	return e
 }
 
+// Пределы размера приказа (приказы приходят по сети от других игроков).
+const (
+	MaxCmdPts  = 8192 // точек (укрепления — по тайлу, удары — несколько путевых точек)
+	MaxCmdVals = 16   // чисел
+	MaxCmdText = 128  // длина строк Item и Text
+)
+
 func (w *World) apply(c Command) string {
 	if c.Side < 0 || c.Side > 1 {
 		return "неверная сторона"
+	}
+	if len(c.Pts) > MaxCmdPts || len(c.Vals) > MaxCmdVals || len(c.Item) > MaxCmdText || len(c.Text) > MaxCmdText {
+		return "слишком большой приказ"
 	}
 	if w.Winner >= 0 && c.Kind != CmdSpeed && c.Kind != CmdPause {
 		return "Партия окончена"
@@ -127,25 +137,44 @@ func (w *World) apply(c Command) string {
 		b.Masked = true
 	case CmdFort:
 		cost := data.ToRes(r.FortCost)
-		n := 0
+		n, alien, busyN, poor := 0, 0, 0, 0
 		for _, p := range c.Pts {
 			i := w.tileOf(p.X, p.Y)
 			if i < 0 || w.OwnerSide(i) != s || w.m.Terrain[i] != world.TerrainLand {
+				alien++
 				continue
 			}
 			if _, busy := w.FortJobs[i]; busy || w.Fort[i] >= 3 {
+				busyN++
 				continue
 			}
 			if !sd.Res.Covers(cost, 1) {
-				break
+				poor++
+				continue
 			}
 			sd.Res.Add(cost, -1)
 			w.spend(s, SpendOther, cost[data.ResMoney])
 			w.FortJobs[i] = 0
 			n++
 		}
+		var skip []string
+		if alien > 0 {
+			skip = append(skip, fmt.Sprintf("%d не своя суша", alien))
+		}
+		if busyN > 0 {
+			skip = append(skip, fmt.Sprintf("%d уже строятся или укреплены до максимума", busyN))
+		}
+		if poor > 0 {
+			skip = append(skip, fmt.Sprintf("%d — не хватило ресурсов", poor))
+		}
 		if n == 0 {
-			return "Нельзя укрепить выбранные тайлы (нужна своя суша и ресурсы)"
+			if len(skip) == 0 {
+				return "Нельзя укрепить выбранные тайлы (нужна своя суша и ресурсы)"
+			}
+			return "Ничего не укреплено: " + strings.Join(skip, ", ")
+		}
+		if len(skip) > 0 {
+			w.Log(s, 0, fmt.Sprintf("Укрепление: начато %d из %d тайлов, пропущены: %s", n, len(c.Pts), strings.Join(skip, ", ")))
 		}
 	case CmdOrderAdd:
 		if !sd.Unlocked[c.Item] {
@@ -204,6 +233,9 @@ func (w *World) apply(c Command) string {
 		if m == nil || m.Kind != "interceptor" || data.SideIndex(m.Side) != s {
 			return "Это не ваша зенитная ракета"
 		}
+		if c.Int != 0 && !sd.Unlocked[c.Item] {
+			return "Эти ракеты не производятся: запас пополняет только помощь или закупка"
+		}
 		sd.KeepStock[c.Item] = c.Int != 0
 	case CmdSell:
 		return w.sell(s, c.Item, c.Count)
@@ -242,16 +274,26 @@ func (w *World) apply(c Command) string {
 		if !ok || u.Side != s || w.cat.UnitByID[u.Type].Kind != "ad" {
 			return "Это не ваш комплекс ПВО"
 		}
-		u.Fire = int(clamp(float64(c.Int), 0, 2))
+		mode := int(clamp(float64(c.Int), 0, 2))
+		if mode == 2 && w.cat.UnitByID[u.Type].PkHigh <= 0 {
+			return "Этот комплекс не поражает баллистические ракеты"
+		}
+		u.Fire = mode
 	case CmdMainEffort:
 		if c.Int == 0 {
 			sd.HasMain = false
 		} else {
+			if !w.nearFront(s, c.X, c.Y, r.MainEffortKm) {
+				return fmt.Sprintf("Главный удар — не дальше %.0f км от линии фронта", r.MainEffortKm)
+			}
 			sd.HasMain, sd.MainX, sd.MainY = true, c.X, c.Y
 		}
 	case CmdPropaganda:
 		return w.propaganda(s)
 	case CmdSurrender:
+		if w.Sandbox && !w.Solo { // песочница без противника; одиночная игра против ИИ тоже помечена Sandbox
+			return "В песочнице сдаваться некому"
+		}
 		w.Winner = 1 - s
 		w.WinReason = data.SideNames[s] + " капитулировала"
 	default:
@@ -306,6 +348,18 @@ func (w *World) CanBuild(s int, typ string, x, y float64) string {
 		}
 		if !found {
 			return "Нет нужного месторождения рядом"
+		}
+	}
+	if bt.NeedNear != "" {
+		found := false
+		for _, o := range w.buildingsByID() {
+			if o.Side == s && o.Type == bt.NeedNear && o.frac() > 0 && dist(o.X, o.Y, x, y) <= bt.NearKm {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Sprintf("Нужен свой целый объект «%s» не дальше %.0f км", w.cat.ItemName(bt.NeedNear), bt.NearKm)
 		}
 	}
 	cost := data.ToRes(bt.Cost)
@@ -376,7 +430,22 @@ func (w *World) buyImport(s int, id string, n int) string {
 		price := w.ImportPrice(s, im)
 		bought := 0
 		if ok, why := w.importFits(s, im); !ok {
-			return why
+			// Партия целиком не помещается: берём, сколько влезет (если места хватает хотя бы на десятую часть партии).
+			room := w.importRoom(s, im)
+			if room < ImportPartMin(im) {
+				return why
+			}
+			part := math.Floor(room)
+			pp := price * part / im.Amount
+			if sd.Res[data.ResMoney] < pp {
+				return "Нужно " + data.MoneyText(s, pp)
+			}
+			sd.Res[data.ResMoney] -= pp
+			w.spend(s, SpendImport, pp)
+			sd.ImportCount[im.ID]++
+			sd.Deliveries = append(sd.Deliveries, Delivery{Name: im.Name, Item: im.Item, Amount: part, At: w.Time + im.DelayH*60*importDelayK(w.importLogistics(s))})
+			w.Log(s, 0, fmt.Sprintf("Заказано: %s, влезло %.0f из %.0f (склады почти полны), прибудет через %s", im.Name, part, im.Amount, fmtHours(im.DelayH)))
+			return ""
 		}
 		for bought < n && w.ImportAvailable(s, im) && sd.Res[data.ResMoney] >= price {
 			if ok, _ := w.importFits(s, im); !ok {
@@ -407,7 +476,7 @@ func (w *World) setAutoImport(s int, id string, on bool) string {
 		if im.ID != id {
 			continue
 		}
-		if im.AutoBelow <= 0 {
+		if im.AutoBelow <= 0 || !strings.HasPrefix(im.Item, "res:") { // autoImportTick работает только с ресурсами
 			return "Для этой закупки автозакупка недоступна"
 		}
 		w.Sides[s].AutoImport[id] = on
@@ -573,7 +642,8 @@ func (w *World) waterNear(x, y, km float64) bool {
 
 // cityNear — есть ли в радиусе km свой город с населением не меньше city_min_pop.
 func (w *World) cityNear(s int, x, y, km float64) bool {
-	for i, ci := range w.cityAt {
+	for _, i := range w.cityTiles {
+		ci := w.cityAt[i]
 		c := w.m.Cities[ci]
 		if c.Pop >= w.cat.Rules.CityMinPop && w.OwnerSide(i) == s && dist(c.X, c.Y, x, y) <= km {
 			return true

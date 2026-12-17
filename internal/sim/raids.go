@@ -64,7 +64,22 @@ func (w *World) flushRaids() {
 	if len(w.raids) == 0 {
 		return
 	}
-	for k, r := range w.raids {
+	keys := make([][3]int, 0, len(w.raids))
+	for k := range w.raids {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(a, b int) bool { // сводки выходят в журнал в одном и том же порядке
+		ka, kb := keys[a], keys[b]
+		if ka[0] != kb[0] {
+			return ka[0] < kb[0]
+		}
+		if ka[1] != kb[1] {
+			return ka[1] < kb[1]
+		}
+		return ka[2] < kb[2]
+	})
+	for _, k := range keys {
+		r := w.raids[k]
 		if w.Time-r.last < raidQuietMin {
 			continue
 		}

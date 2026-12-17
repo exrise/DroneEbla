@@ -15,12 +15,16 @@ import (
 //   - Shift+щелчок и Shift+рамка — групповое выделение юнитов, ПКМ — марш всех выбранных;
 //   - F — режим пуска для выбранной пусковой, повторно — пуск;
 //   - [ и ] (или цифры numpad 1–5) — скорость игры;
+//   - F8 (зажать) — голосовой дебаг-комментарий: запись речи и снимок экрана уходят хосту, который распознаёт речь через Whisper;
 //   - F11 или Alt+Enter — полный экран.
 
 // speedKeys переключает скорость игры.
 func (g *Game) helpKey() {
 	if inpututil.IsKeyJustPressed(ebiten.KeyF1) {
 		g.helpOpen, g.helpPinned = !g.helpOpen, true
+		if g.helpOpen {
+			g.tutOpen = false // в слоте справа внизу либо подсказка, либо чек-лист
+		}
 	}
 }
 
@@ -31,14 +35,14 @@ func (g *Game) speedKeys() {
 	cur := g.view.MySpeed
 	for k := 1; k <= 5; k++ {
 		if inpututil.IsKeyJustPressed(ebiten.KeyNumpad0 + ebiten.Key(k)) {
-			g.sess.Send(sim.Command{Kind: sim.CmdSpeed, Int: k})
+			g.send(sim.Command{Kind: sim.CmdSpeed, Int: k})
 		}
 	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyBracketLeft) && cur > 1 {
-		g.sess.Send(sim.Command{Kind: sim.CmdSpeed, Int: cur - 1})
+		g.send(sim.Command{Kind: sim.CmdSpeed, Int: cur - 1})
 	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyBracketRight) && cur < 5 {
-		g.sess.Send(sim.Command{Kind: sim.CmdSpeed, Int: cur + 1})
+		g.send(sim.Command{Kind: sim.CmdSpeed, Int: cur + 1})
 	}
 }
 
@@ -169,7 +173,7 @@ func (g *Game) strikeHotkey() {
 		return
 	}
 	for _, id := range g.launchOptions(g.sel.ID) {
-		if v.Stocks[id] >= 1 {
+		if v.Stocks[id] >= 1 && g.munitionBusy(g.sel.ID, id) == "" {
 			g.mode = modeStrike
 			g.strike = strikePlan{Source: g.sel.ID, Munition: id, Count: 1}
 			return

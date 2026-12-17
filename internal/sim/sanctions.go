@@ -65,12 +65,15 @@ func (w *World) sanctionsTick(s int) {
 			continue
 		}
 		if t := p.Trigger; t != nil {
-			if t.Kind == "capture" && w.cityOwner(t.Target) == s {
+			switch {
+			case t.Kind == "capture" && w.cityOwner(t.Target) == s:
+				w.imposeSanction(s, p)
+			case t.Kind == "escalation" && w.escalationLevel(s) >= t.Count:
 				w.imposeSanction(s, p)
 			}
 			continue
 		}
-		if h < p.AtHour || !w.sanctionCondOK(s, p) {
+		if h < p.AtHour*(1-w.escalationAccel(s)) || !w.sanctionCondOK(s, p) {
 			continue
 		}
 		w.imposeSanction(s, p)
@@ -90,7 +93,7 @@ func (w *World) sanctionBuildingHit(attacker int, b *Building, hpBefore float64)
 	sd := w.Sides[attacker]
 	for _, p := range w.cat.Sides[attacker].Sanctions {
 		m := p.Trigger
-		if m == nil || m.Kind == "capture" || sd.SanctionOn[p.ID] {
+		if m == nil || m.Kind == "capture" || m.Kind == "escalation" || sd.SanctionOn[p.ID] {
 			continue
 		}
 		if w.countHit(sd, p.ID, m, b, hpBefore) {
@@ -160,14 +163,18 @@ func (w *World) sanctionViews(s int) ([]SanctionView, map[string]float64) {
 	var out []SanctionView
 	for _, p := range w.cat.Sides[s].Sanctions {
 		sv := SanctionView{ID: p.ID, Name: p.Name, Hint: p.Hint, Effects: sanctionEffectsText(p.Effects),
-			On: sd.SanctionOn[p.ID], At: sd.SanctionAt[p.ID], AtHour: p.AtHour}
+			On: sd.SanctionOn[p.ID], At: sd.SanctionAt[p.ID], AtHour: p.AtHour * (1 - w.escalationAccel(s))}
 		if m := p.Trigger; m != nil {
 			sv.Trigger = true
 			sv.Target = float64(missionCount(m))
 			sv.Progress = float64(len(sd.MissionSeen[p.ID]))
-			if m.Kind == "capture" {
+			switch m.Kind {
+			case "capture":
 				sv.Target = 1
 				sv.Progress = 0
+			case "escalation":
+				sv.Target = float64(m.Count)
+				sv.Progress = float64(w.escalationLevel(s))
 			}
 			if sv.On {
 				sv.Progress = sv.Target

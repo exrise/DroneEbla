@@ -332,19 +332,38 @@ type AidPackage struct {
 	Morale    float64            `json:"morale"`
 	Title     string             `json:"title"`   // задание: заголовок (если пакет выдаётся за задание)
 	Hint      string             `json:"hint"`    // задание: пояснение
+	Group     string             `json:"group"`   // задание: раздел во вкладке (пусто — «Прочее»)
 	Mission   *MissionDef        `json:"mission"` // если задано — пакет выдаётся только за выполнение
 }
 
 // MissionDef — задание с наградой (пакет помощи).
 type MissionDef struct {
-	Kind     string  `json:"kind"`    // disable_building, disable_type, hit_region, hold, capture
+	Kind     string  `json:"kind"`    // disable_building, disable_type, hit_region, hold, capture, shoot_down, repel, recapture, protect; у санкций ещё escalation (count — нужный уровень)
 	Target   string  `json:"target"`  // имя здания / тип здания / название города (hold, capture)
 	Count    int     `json:"count"`   // сколько объектов (по умолчанию 1)
 	HpFrac   float64 `json:"hp_frac"` // объект «поражён», когда его HP опускается ниже этой доли (по умолчанию 0.1)
 	Lon      float64 `json:"lon"`     // центр области (hit_region, disable_type)
 	Lat      float64 `json:"lat"`
 	RadiusKm float64 `json:"radius_km"` // радиус области (0 — вся карта)
-	Hours    float64 `json:"hours"`     // hold: сколько часов войны держать
+	Hours    float64 `json:"hours"`     // hold, protect: сколько часов войны держать
+}
+
+// EscalationDef — индекс эскалации стороны: накапливается от её ударов, затухает со временем
+// и ускоряет санкции против неё.
+type EscalationDef struct {
+	HalfLifeH float64            `json:"half_life_h"` // полураспад индекса, игровых часов
+	PerLaunch float64            `json:"per_launch"`  // очки за каждый запущенный боеприпас (кроме ложных целей и разведчиков)
+	Weights   map[string]float64 `json:"weights"`     // тип здания → множитель очков за урон (по умолчанию 1)
+	KyivKm    float64            `json:"kyiv_km"`     // удары ближе этого расстояния от Киева весят KyivMul
+	KyivMul   float64            `json:"kyiv_mul"`
+	Levels    []EscalationLevel  `json:"levels"`
+}
+
+// EscalationLevel — ступень эскалации: порог индекса и ускорение таймерных санкций.
+type EscalationLevel struct {
+	Name  string  `json:"name"`
+	Min   float64 `json:"min"`
+	Accel float64 `json:"accel"` // доля, на которую раньше вводятся таймерные пакеты (0..0.9)
 }
 
 // SanctionPackage — пакет санкций против стороны: вводится по таймеру (AtHour,
@@ -422,15 +441,17 @@ type FrontPool struct {
 
 // SideDef — стартовые условия и особенности стороны.
 type SideDef struct {
+	HiddenStorage    map[string]float64 `json:"hidden_storage"` // скрытые склады: вместимость, которую нельзя уничтожить (ключи как у storage_base)
 	Name             string             `json:"name"`
 	Resources        map[string]float64 `json:"resources"`
 	Morale           float64            `json:"morale"`
 	People           float64            `json:"people"`       // мобилизационный резерв
 	TaxPerCity       float64            `json:"tax_per_city"` // деньги в час за 100 тыс. жителей
 	BaseIncome       float64            `json:"base_income"`
-	IncomeK          float64            `json:"income_k"`   // общий множитель доходов (0 — без изменений)
-	MenStream        float64            `json:"men_stream"` // приток людей на фронт, тыс./ч (из резерва)
-	EntryLon         float64            `json:"entry_lon"`  // точка появления поставок
+	IncomeK          float64            `json:"income_k"`            // общий множитель доходов (0 — без изменений)
+	MenStream        float64            `json:"men_stream"`          // приток людей на фронт, тыс./ч (из резерва)
+	MoraleLossPer10k float64            `json:"morale_loss_per_10k"` // штраф морали за 10 тыс. погибших у этой стороны (0 — из rules.json)
+	EntryLon         float64            `json:"entry_lon"`           // точка появления поставок
 	EntryLat         float64            `json:"entry_lat"`
 	Entries          []EntryPoint       `json:"entries"` // пункты въезда импорта и помощи (по кругу); если пусто — entry_lon/lat
 	Stocks           map[string]float64 `json:"stocks"`  // запасы боеприпасов и зенитных ракет
@@ -447,7 +468,8 @@ type SideDef struct {
 	Satellites       []Satellite        `json:"satellites"`
 	BomberWarning    bool               `json:"bomber_warning"` // предупреждение о взлёте стратегов противника
 	BelarusAir       bool               `json:"belarus_air"`
-	Palantir         *PalantirDef       `json:"palantir"` // ИИ-планировщик ударов по подписке (nil — у стороны его нет)
+	Escalation       *EscalationDef     `json:"escalation"` // индекс эскалации (nil — у стороны его нет)
+	Palantir         *PalantirDef       `json:"palantir"`   // ИИ-планировщик ударов по подписке (nil — у стороны его нет)
 }
 
 // PalantirDef — «ИИ Палантир»: подписка и требования к ЦОД.
@@ -497,6 +519,9 @@ type Rules struct {
 	FrontCapture        float64            `json:"front_capture"`
 	FrontThreshold      float64            `json:"front_threshold"` // минимальное превосходство для продвижения
 	FrontLoss           float64            `json:"front_loss"`
+	FrontLossRatioMin   float64            `json:"front_loss_ratio_min"` // нижний кламп отношения сил в потерях
+	FrontLossRatioMax   float64            `json:"front_loss_ratio_max"` // верхний кламп
+	SupplyMin           float64            `json:"supply_min"`           // пол снабжения направления
 	FrontAmmoUse        float64            `json:"front_ammo_use"`
 	FrontFuelUse        float64            `json:"front_fuel_use"`
 	MainEffortKm        float64            `json:"main_effort_km"`
@@ -567,6 +592,8 @@ type Rules struct {
 	SocialDelayMax      float64            `json:"social_delay_max"`
 	IntelPoints         float64            `json:"intel_points"`       // очки ветки «Разведка» за новую метку
 	ForcesPoints        float64            `json:"forces_points"`      // очки ветки «Войска» за захват тайла
+	ShotLingerMin       float64            `json:"shot_linger_min"`    // сколько игровых минут показывать завершённый перехват
+	ShotsMax            int                `json:"shots_max"`          // предел одновременно хранимых выстрелов ПВО
 	AircraftLoss        float64            `json:"aircraft_loss"`      // вероятность потерять истребитель за перехват
 	MoraleGainRef       float64            `json:"morale_gain_ref"`    // при этой морали успехи дают полный прирост; выше — меньше
 	MoraleGainFloor     float64            `json:"morale_gain_floor"`  // минимальная доля прироста
@@ -675,6 +702,10 @@ type AISide struct {
 	RichElecBelow         float64 `json:"rich_elec_below"`
 	// StockCap — колпаки запаса дешёвых позиций (ложные цели, дроны-перехватчики): при превышении заказ снимается.
 	StockCap map[string]float64 `json:"stock_cap"`
+	// BrokeHours — сколько часов казна ниже резерва, чтобы бот считал себя бедствующим (по умолчанию 6).
+	BrokeHours float64 `json:"broke_hours"`
+	// MinAlloc — доля пополнений (0..1), ниже которой не опускается направление с фронтом при директиве командующего.
+	MinAlloc float64 `json:"min_alloc"`
 	// HeavyMenFrac — тяжёлая мобилизация, когда люди на фронте упали ниже этой доли максимума (по умолчанию 0,6).
 	HeavyMenFrac   float64 `json:"heavy_men_frac"`
 	ImportParallel int     `json:"import_parallel"` // сколько одинаковых закупок держать в пути одновременно
@@ -727,6 +758,7 @@ type AISide struct {
 	// ПВО и ремонт.
 	Protect         map[string]float64 `json:"protect"` // ценность своих зданий для прикрытия
 	AdEveryMin      float64            `json:"ad_every_min"`
+	FireNoDrones    bool               `json:"fire_no_drones"` // тяжёлая ПВО не тратит ракеты на дроны (режим огня «Без дронов»), пока рядом есть ближняя ПВО
 	AdMovesMax      int                `json:"ad_moves_max"`
 	AdMoveCooldown  float64            `json:"ad_move_cooldown_min"`
 	AdMoveMaxKm     float64            `json:"ad_move_max_km"`

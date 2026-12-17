@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"math"
 	"sort"
 
 	"github.com/exrise/droneebla/internal/sim"
@@ -12,6 +13,36 @@ func (a *AI) defense(w *sim.World, v *sim.View) {
 		a.coverKeyObjects(w, v)
 	}
 	a.repairOrder(w, v)
+	if a.cfg.FireNoDrones && a.due("fire", v.Time, 60) {
+		a.fireDiscipline(w, v)
+	}
+}
+
+// fireDiscipline: тяжёлая ПВО (С-300/400, Patriot…) берегёт дорогие ракеты от дронов, если рядом есть
+// лёгкая ПВО, МОГ или дроны-перехватчики; без прикрытия она стреляет по всему.
+func (a *AI) fireDiscipline(w *sim.World, v *sim.View) {
+	var light []sim.Unit
+	for _, u := range v.Units {
+		if ut := a.cat.UnitByID[u.Type]; ut != nil && ut.Kind == "ad" && !ut.Heavy {
+			light = append(light, u)
+		}
+	}
+	for _, u := range v.Units {
+		ut := a.cat.UnitByID[u.Type]
+		if ut == nil || ut.Kind != "ad" || !ut.Heavy || u.Fire == 2 {
+			continue
+		}
+		want := 0
+		for _, l := range light {
+			if dist(u.X, u.Y, l.X, l.Y) <= ut.RangeKm {
+				want = 1
+				break
+			}
+		}
+		if u.Fire != want {
+			a.cmd(w, sim.Command{Kind: sim.CmdFireMode, ID: u.ID, Int: want})
+		}
+	}
 }
 
 func (a *AI) desiredCover(weight float64) int {
@@ -80,13 +111,19 @@ func (a *AI) coverKeyObjects(w *sim.World, v *sim.View) {
 			break
 		}
 		b := keys[k]
-		best, bestD := -1, a.cfg.AdMoveMaxKm
+		best, bestD := -1, math.Inf(1)
 		for i := range units {
 			u := units[i].u
 			if used[i] || u.State != sim.UnitDeployed || v.Time-a.lastMove[u.ID] < a.cfg.AdMoveCooldown {
 				continue
 			}
-			if d := dist(u.X, u.Y, b.X, b.Y); d < bestD && !a.leavesGap(units[i].u, i, keys, cover, covers) {
+			d := dist(u.X, u.Y, b.X, b.Y)
+			// Юнит, который ничего не прикрывает (только что выпущен на заводе далеко от нужных объектов),
+			// едет на любое расстояние; занятые — не дальше ad_move_max_km.
+			if d >= bestD || (d > a.cfg.AdMoveMaxKm && !a.idleAD(i, keys, covers)) {
+				continue
+			}
+			if !a.leavesGap(units[i].u, i, keys, cover, covers) {
 				best, bestD = i, d
 			}
 		}
@@ -94,12 +131,23 @@ func (a *AI) coverKeyObjects(w *sim.World, v *sim.View) {
 			continue
 		}
 		u := units[best].u
+		// Время записываем и при отказе («нет пути»): иначе бот шлёт тот же приказ каждый цикл.
+		a.lastMove[u.ID] = v.Time
 		if a.cmd(w, sim.Command{Kind: sim.CmdMove, ID: u.ID, X: b.X, Y: b.Y}) == "" {
-			a.lastMove[u.ID] = v.Time
 			used[best] = true
 			moves++
 		}
 	}
+}
+
+// idleAD — юнит i не прикрывает ни одного ценного объекта.
+func (a *AI) idleAD(i int, keys []sim.Building, covers func(int, sim.Building) bool) bool {
+	for _, b := range keys {
+		if covers(i, b) {
+			return false
+		}
+	}
+	return true
 }
 
 // leavesGap — оставит ли уход юнита i без нужного прикрытия объект, который он сейчас прикрывает.

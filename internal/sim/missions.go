@@ -18,6 +18,7 @@ type MissionView struct {
 	Done     bool
 	Failed   bool
 	Reward   string
+	Group    string
 }
 
 func missionCount(m *data.MissionDef) int {
@@ -62,7 +63,7 @@ func (w *World) missionBuildingHit(attacker int, b *Building, hpBefore float64) 
 	sd := w.Sides[attacker]
 	for _, a := range w.cat.Sides[attacker].Aid {
 		m := a.Mission
-		if m == nil || sd.AidDone[a.ID] || sd.MissionFail[a.ID] || m.Kind == "hold" {
+		if m == nil || sd.AidDone[a.ID] || sd.MissionFail[a.ID] || !buildingMission(m.Kind) {
 			continue
 		}
 		if w.countHit(sd, a.ID, m, b, hpBefore) {
@@ -88,7 +89,11 @@ func (w *World) cityOwner(name string) int {
 func (w *World) missionTick(s int, a data.AidPackage) {
 	sd := w.Sides[s]
 	m := a.Mission
-	if m.Kind != "hold" || sd.AidDone[a.ID] || sd.MissionFail[a.ID] || w.HoursSinceWar() < m.Hours {
+	if (m.Kind != "hold" && m.Kind != "protect") || sd.AidDone[a.ID] || sd.MissionFail[a.ID] || w.HoursSinceWar() < m.Hours {
+		return
+	}
+	if m.Kind == "protect" {
+		w.grantAid(s, a, "Задание выполнено: ") // провал фиксирует missionLost
 		return
 	}
 	if w.cityOwner(m.Target) == s {
@@ -136,20 +141,142 @@ func (w *World) missionViews(s int) []MissionView {
 			continue
 		}
 		mv := MissionView{ID: a.ID, Title: missionTitle(a), Hint: a.Hint, Done: sd.AidDone[a.ID], Failed: sd.MissionFail[a.ID], Reward: w.rewardText(s, a)}
-		if m.Kind == "hold" {
+		switch m.Kind {
+		case "hold", "protect":
 			mv.Target = m.Hours
 			mv.Progress = w.HoursSinceWar()
 			if mv.Progress > mv.Target {
 				mv.Progress = mv.Target
 			}
-		} else {
+		case "shoot_down":
+			mv.Target = float64(missionCount(m))
+			mv.Progress = float64(sd.MissionCount[a.ID])
+			if mv.Done {
+				mv.Progress = mv.Target
+			}
+		case "repel":
+			mv.Target = float64(missionCount(m))
+			if sd.Wave.Hits == 0 {
+				mv.Progress = float64(sd.Wave.Downed)
+			}
+			if mv.Done {
+				mv.Progress = mv.Target
+			}
+		case "recapture":
+			mv.Target = 1
+			if mv.Done {
+				mv.Progress = 1
+			}
+		default:
 			mv.Target = float64(missionCount(m))
 			mv.Progress = float64(len(sd.MissionSeen[a.ID]))
 			if mv.Done {
 				mv.Progress = mv.Target
 			}
 		}
+		mv.Group = a.Group
 		out = append(out, mv)
 	}
 	return out
+}
+
+// buildingMission — задание засчитывается по поражению зданий противника.
+func buildingMission(kind string) bool {
+	switch kind {
+	case "disable_building", "disable_type", "hit_region":
+		return true
+	}
+	return false
+}
+
+// missionLost вызывается, когда здание b получило урон: потеря охраняемого объекта проваливает задание «защитить».
+func (w *World) missionLost(b *Building, hpBefore float64) {
+	sd := w.Sides[b.Side]
+	for _, a := range w.cat.Sides[b.Side].Aid {
+		m := a.Mission
+		if m == nil || m.Kind != "protect" || sd.AidDone[a.ID] || sd.MissionFail[a.ID] || b.Type != m.Target {
+			continue
+		}
+		frac := missionFrac(m)
+		if hpBefore > b.MaxHP*frac && b.HP <= b.MaxHP*frac {
+			sd.MissionFail[a.ID] = true
+			w.Log(b.Side, 2, "Задание провалено: "+missionTitle(a)+" ("+b.Name+")")
+		}
+	}
+}
+
+// missionDowned вызывается, когда сторона by сбила боеприпас m.
+func (w *World) missionDowned(by int, m *data.MunitionType) {
+	if m.Kind == "decoy" || m.Kind == "recon" {
+		return
+	}
+	sd := w.Sides[by]
+	for _, a := range w.cat.Sides[by].Aid {
+		t := a.Mission
+		if t == nil || t.Kind != "shoot_down" || sd.AidDone[a.ID] {
+			continue
+		}
+		switch t.Target {
+		case "", "any":
+		case "drone", "cruise", "ballistic", "rocket":
+			if m.Kind != t.Target {
+				continue
+			}
+		default:
+			if m.ID != t.Target {
+				continue
+			}
+		}
+		sd.MissionCount[a.ID]++
+		if sd.MissionCount[a.ID] >= missionCount(t) {
+			w.grantAid(by, a, "Задание выполнено: ")
+		}
+	}
+}
+
+// waveEvent учитывает событие налёта на сторону s: сбитую цель или долетевший боеприпас.
+func (w *World) waveEvent(s int, downed bool) {
+	wv := &w.Sides[s].Wave
+	if downed {
+		wv.Downed++
+	} else {
+		wv.Hits++
+	}
+	wv.Last = w.Time
+}
+
+// waveTick закрывает волну, когда налёт стих на raidQuietMin минут: полностью отбитая волна засчитывается заданиям «отбить налёт».
+func (w *World) waveTick(s int) {
+	sd := w.Sides[s]
+	wv := sd.Wave
+	if wv.Downed+wv.Hits == 0 || w.Time-wv.Last < raidQuietMin {
+		return
+	}
+	sd.Wave = Wave{}
+	if wv.Hits > 0 {
+		return
+	}
+	for _, a := range w.cat.Sides[s].Aid {
+		if t := a.Mission; t != nil && t.Kind == "repel" && !sd.AidDone[a.ID] && wv.Downed >= missionCount(t) {
+			w.grantAid(s, a, "Задание выполнено: ")
+		}
+	}
+}
+
+// missionCityTaken вызывается, когда сторона s взяла город ci: возвращение потерянного города засчитывается заданиям «вернуть город».
+func (w *World) missionCityTaken(s, ci int) {
+	if w.Sides[1-s].CitySeen[ci] == 0 {
+		return // город не терялся
+	}
+	sd := w.Sides[s]
+	c := w.m.Cities[ci]
+	for _, a := range w.cat.Sides[s].Aid {
+		t := a.Mission
+		if t == nil || t.Kind != "recapture" || sd.AidDone[a.ID] {
+			continue
+		}
+		if t.Target == c.Name || (t.Target == "" && c.Pop >= 200000) {
+			w.grantAid(s, a, "Задание выполнено: ")
+		}
+	}
 }

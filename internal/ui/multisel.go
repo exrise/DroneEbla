@@ -117,7 +117,7 @@ func (g *Game) moveMulti(ids []uint32, wx, wy float64) {
 			ang := float64((k-1)%6)*math.Pi/3 + float64(ring)*0.5
 			dx, dy = math.Cos(ang)*3*float64(ring), math.Sin(ang)*3*float64(ring)
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdMove, ID: id, X: wx + dx, Y: wy + dy})
+		g.send(sim.Command{Kind: sim.CmdMove, ID: id, X: wx + dx, Y: wy + dy})
 	}
 }
 
@@ -129,7 +129,7 @@ func (g *Game) drawSelRect() {
 	}
 	u := &g.ui
 	x0, y0, x1, y1 := float64(min(r.x0, r.x1)), float64(min(r.y0, r.y1)), float64(max(r.x0, r.x1)), float64(max(r.y0, r.y1))
-	fillRect(u.screen, x0, y0, x1-x0, y1-y0, color.RGBA{232, 182, 61, 40})
+	fillRect(u.screen, x0, y0, x1-x0, y1-y0, color.RGBA{36, 29, 10, 40})
 	strokeRect(u.screen, x0, y0, x1-x0, y1-y0, colAccent, 1.5)
 }
 

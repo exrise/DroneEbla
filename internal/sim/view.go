@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"bytes"
 	"sort"
 
 	"github.com/exrise/droneebla/internal/data"
@@ -15,6 +16,21 @@ type ProjView struct {
 	Heading  float64
 	Path     []Pt // только для своих
 	Engaged  int
+}
+
+// ShotView — перехватчик ПВО в полёте для отрисовки на карте.
+type ShotView struct {
+	ID        uint32
+	Kind      uint8
+	Side      int8
+	FromX     float32
+	FromY     float32
+	FromKnown bool // пусковая известна стороне; иначе FromX/Y — условная точка недалеко от цели
+	Proj      uint32
+	LX, LY    float32 // последняя известная позиция цели
+	Dur       float32 // игровых минут
+	T0        float32 // игровое время пуска, мин
+	Done, Hit bool
 }
 
 // SatView — спутник на карте.
@@ -42,12 +58,16 @@ type View struct {
 	PauseLeft  float64
 	Winner     int
 	WinReason  string
+	Stats      Stats       // свои счётчики партии (без того, что известно только разведкой)
+	Final      *FinalStats // счётчики обеих сторон: только когда партия окончена
 
 	Res         data.Res
 	Rates       data.Res
 	Income      float64
 	IncomeParts IncomeParts
 	StorageCap  map[string]float64
+	HiddenCap   map[string]float64 // часть вместимости на скрытых складах (неуничтожима)
+	SurplusSold float64            // всего выручено продажей перелива складов
 	ArsenalUsed float64
 	SpendRate   map[string]float64
 	ImportK     float64 // проходимость пунктов въезда импорта 0..1
@@ -96,6 +116,9 @@ type View struct {
 	Airspace           []AirspaceView     // пакеты открытия неба стороны
 	Sanctions          []SanctionView     // санкции против стороны
 	SanctionTotal      map[string]float64 // суммарные штрафы по видам
+	EscSide            int                // сторона с индексом эскалации (-1 — ни у кого); уровни — в каталоге
+	Escalation         float64            // её индекс
+	EscLevel           int                // и ступень
 	Placement          bool               // идёт расстановка перед стартом
 	Reserve            map[string]int     // что осталось расставить
 	Hints              []PlaceHint
@@ -106,6 +129,7 @@ type View struct {
 	Units     []Unit
 	Contacts  []Contact
 	Projs     []ProjView
+	Shots     []ShotView
 	Sats      []SatView
 	Events    []Event
 
@@ -129,7 +153,7 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 		Speed: w.EffectiveSpeed(), MySpeed: sd.Speed, EnemySpeed: w.Sides[1-s].Speed,
 		Paused: w.Paused(), Pausing: sd.Pausing, PauseLeft: sd.PauseLeft,
 		Winner: w.Winner, WinReason: w.WinReason,
-		Res: sd.Res, Rates: sd.Rates, Income: sd.Income, IncomeParts: sd.IncomeParts, StorageCap: copyMap(sd.StorageCap), ArsenalUsed: w.ArsenalUsed(s), ImportK: w.importLogistics(s), SpendRate: copyMap(sd.SpendRate), Morale: sd.Morale, People: sd.People,
+		Res: sd.Res, Rates: sd.Rates, Income: sd.Income, IncomeParts: sd.IncomeParts, StorageCap: copyMap(sd.StorageCap), HiddenCap: w.hiddenCaps(s), SurplusSold: sd.SurplusSold, ArsenalUsed: w.ArsenalUsed(s), ImportK: w.importLogistics(s), SpendRate: copyMap(sd.SpendRate), Morale: sd.Morale, People: sd.People,
 		LaborLoss: sd.LaborLoss, Blackout: sd.Blackout, Power: sd.Power,
 		Stocks: copyMap(sd.Stocks), Storage: sd.Storage, Front: sd.Dirs, Alloc: sd.DirAlloc,
 		Posture: sd.DirPosture, HasMain: sd.HasMain, MainX: sd.MainX, MainY: sd.MainY,
@@ -145,6 +169,10 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 	for k, x := range sd.RegionPower {
 		v.RegionPower[k] = x
 	}
+	v.Stats = sd.Stats.Public()
+	if w.Winner >= 0 {
+		v.Final = &FinalStats{Mine: sd.Stats, Enemy: w.Sides[1-s].Stats}
+	}
 	v.EnemyPower, v.EnemyGen, v.EnemyUse = w.estimateEnemyPower(s)
 	v.Missions = w.missionViews(s)
 	v.Palantir = w.palantirView(s)
@@ -152,6 +180,9 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 		v.VictoryCities = append(v.VictoryCities, VictoryCityView{vc.name, w.OwnerSide(vc.tile)})
 	}
 	v.Sanctions, v.SanctionTotal = w.sanctionViews(s)
+	if v.EscSide = w.EscalationSide(); v.EscSide >= 0 {
+		v.Escalation, v.EscLevel = w.Sides[v.EscSide].Escalation, w.escalationLevel(v.EscSide)
+	}
 	v.AirOpen, v.Airspace = w.airspaceViews(s)
 	v.Placement, v.Ready, v.EnemyReady = w.Placement, sd.Ready, w.Sides[1-s].Ready
 	v.Reserve = map[string]int{}
@@ -188,7 +219,7 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 		v.Contacts = append(v.Contacts, *c)
 	}
 	sort.Slice(v.Contacts, func(a, b int) bool { return v.Contacts[a].ID < v.Contacts[b].ID })
-	for _, p := range w.Projs {
+	for _, p := range w.projsByID() {
 		if p.Delay > 0 && p.Side != s {
 			continue
 		}
@@ -203,6 +234,7 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 			v.Projs = append(v.Projs, pv)
 		}
 	}
+	w.viewShots(s, v)
 	for side := 0; side < 2; side++ {
 		for _, sat := range w.cat.Sides[side].Satellites {
 			if !w.satOn(side, sat) {
@@ -216,33 +248,59 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 			v.Events = append(v.Events, e)
 		}
 	}
-	n := len(w.Owner)
-	v.Owner = append([]uint8{}, w.Owner...)
-	v.Fog = make([]uint8, n)
-	v.Fort = make([]uint8, n)
-	v.Pressure = make([]uint8, n)
-	for i := 0; i < n; i++ {
-		age := w.Time - float64(sd.SeenAt[i])
-		switch {
-		case w.visible[s][i] || age < 3:
-			v.Fog[i] = 2
-		case age < 360:
-			v.Fog[i] = 1
-		}
-		if w.OwnerSide(i) == s {
-			v.Fort[i] = w.Fort[i]
-		}
-		if p := w.Pressure[i]; p > 0 {
-			v.Pressure[i] = uint8(clamp(float64(p)*255, 0, 255))
-		}
-	}
+	v.Owner, v.Fog, v.Fort, v.Pressure = w.viewLayers(s)
 	v.Captures = append([]Capture{}, w.Captures...)
-	for i := range w.FortJobs {
+	for _, i := range sortedKeys(w.FortJobs) {
 		if w.OwnerSide(i) == s {
 			v.FortJobs = append(v.FortJobs, i)
 		}
 	}
 	return v
+}
+
+// viewLayers — слои карты для представления стороны s: владение, туман, укрепления, давление фронта.
+// Слои собираются в рабочий буфер стороны; если слой не изменился с прошлого раза, в представление идёт
+// прежний срез. Опубликованные срезы никто не меняет (интерфейс и сеть только читают), поэтому их можно
+// делить между представлениями: так не выделяется ~4 слоя размером с карту на каждое представление, а сеть
+// по совпадению указателей сразу видит, что слой не изменился.
+func (w *World) viewLayers(s int) (owner, fog, fort, pressure []uint8) {
+	n := len(w.Owner)
+	buf := &w.layerBuf[s]
+	for k := range buf {
+		if len(buf[k]) != n {
+			buf[k] = make([]uint8, n)
+		}
+	}
+	copy(buf[0], w.Owner)
+	sd := w.Sides[s]
+	vis := w.visible[s]
+	fogB, fortB, presB := buf[1], buf[2], buf[3]
+	for i := 0; i < n; i++ {
+		age := w.Time - float64(sd.SeenAt[i])
+		switch {
+		case vis[i] || age < 3:
+			fogB[i] = 2
+		case age < 360:
+			fogB[i] = 1
+		default:
+			fogB[i] = 0
+		}
+		fortB[i] = 0
+		if w.OwnerSide(i) == s {
+			fortB[i] = w.Fort[i]
+		}
+		presB[i] = 0
+		if p := w.Pressure[i]; p > 0 {
+			presB[i] = uint8(clamp(float64(p)*255, 0, 255))
+		}
+	}
+	pub := &w.layerPub[s]
+	for k := range pub {
+		if !bytes.Equal(pub[k], buf[k]) {
+			pub[k] = bytes.Clone(buf[k])
+		}
+	}
+	return pub[0], pub[1], pub[2], pub[3]
 }
 
 func copyMap(m map[string]float64) map[string]float64 {
@@ -267,4 +325,54 @@ func copyInt(m map[string]int) map[string]int {
 		o[k] = v
 	}
 	return o
+}
+
+// obscureKm — на каком расстоянии от цели рисуется чужой перехватчик, если его пусковая стороне неизвестна.
+const obscureKm = 15
+
+// viewShots добавляет в представление выстрелы ПВО: свои всегда, чужие (по нашим снарядам) — с настоящей пусковой,
+// только если она известна, иначе только последний отрезок у цели, чтобы не выдавать позицию ПВО.
+func (w *World) viewShots(s int, v *View) {
+	for _, sh := range w.Shots {
+		sv := ShotView{ID: sh.ID, Kind: sh.Kind, Side: int8(sh.Side), Proj: sh.Proj, LX: float32(sh.LX), LY: float32(sh.LY),
+			Dur: float32(sh.Dur), T0: float32(sh.T0), Done: sh.Done, Hit: sh.Hit, FromX: float32(sh.FromX), FromY: float32(sh.FromY), FromKnown: true}
+		if sh.Side != s {
+			kind := 0
+			if sh.LauncherUnit {
+				kind = 1
+			}
+			c := w.Sides[s].Known[sh.LauncherID]
+			if (c == nil || c.Kind != kind) && !w.inOwnCoverage(s, sh.LX, sh.LY) {
+				continue // чужой перехват вне зоны наших РЛС и ПВО не виден
+			}
+			if c == nil || c.Kind != kind {
+				d := dist(sh.FromX, sh.FromY, sh.LX, sh.LY)
+				if d > obscureKm {
+					k := obscureKm / d
+					sv.FromX = float32(sh.LX + (sh.FromX-sh.LX)*k)
+					sv.FromY = float32(sh.LY + (sh.FromY-sh.LY)*k)
+				}
+				sv.FromKnown = false
+			}
+		}
+		v.Shots = append(v.Shots, sv)
+	}
+}
+
+// inOwnCoverage — точка в зоне обзора РЛС или поражения развёрнутой ПВО стороны s.
+func (w *World) inOwnCoverage(s int, x, y float64) bool {
+	for _, r := range w.sensors().radars[s] {
+		if dist(r.x, r.y, x, y) <= r.km {
+			return true
+		}
+	}
+	for _, u := range w.Units {
+		if u.Side != s || u.State != UnitDeployed {
+			continue
+		}
+		if ut := w.cat.UnitByID[u.Type]; ut.Kind == "ad" && dist(u.X, u.Y, x, y) <= ut.RangeKm {
+			return true
+		}
+	}
+	return false
 }

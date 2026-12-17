@@ -6,6 +6,9 @@ import (
 	"image/color"
 	"math"
 	"sort"
+	"strings"
+
+	"github.com/hajimehoshi/ebiten/v2"
 
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/sim"
@@ -39,20 +42,24 @@ func (g *Game) drawLeftPanel() {
 		if i == 4 && g.view != nil {
 			g.drawResearchBadge(x, y, bw)
 		}
+		g.tutTabDot(i, x, y, bw)
 	}
 	top := topH + 14 + 2*30 + 8
 	area := image.Rect(10, top, leftW-4, u.H-14)
 	key := tabNames[g.tab]
-	sc := g.scroll[key]
-	if image.Pt(u.in.mx, u.in.my).In(area) && u.in.wheel != 0 {
-		sc -= u.in.wheel * 40
-		u.in.wheel = 0
-	}
-	if sc < 0 {
-		sc = 0
-	}
+	sc := g.scrollBegin(key, area, 40)
 	old := u.screen
+	// Содержимое рисуется на прозрачном слое, чтобы мягко погасить его у кромок прокрутки.
+	layer := g.leftLayerFor(old)
+	var subRect image.Rectangle
+	if layer != nil {
+		u.screen = layer
+	}
 	u.screen = u.sub(area.Min.X, area.Min.Y, area.Dx(), area.Dy())
+	subRect = u.screen.Bounds()
+	if layer != nil {
+		u.screen.Clear()
+	}
 	u.clip = area
 	y0 := float64(top+8) - sc
 	var bottom int
@@ -81,7 +88,61 @@ func (g *Game) drawLeftPanel() {
 	u.clip = image.Rectangle{}
 	content := float64(bottom) + sc - float64(top+8)
 	maxSc := math.Max(0, content-float64(area.Dy())+30)
-	g.scroll[key] = math.Min(sc, maxSc)
+	shown := math.Min(sc, maxSc)
+	if layer != nil {
+		compositeFaded(old, layer, subRect, int(math.Round(16*rs)), shown > 0, shown < maxSc-1)
+	}
+	g.scrollEnd(key, area, content, 30)
+}
+
+// leftLayerFor возвращает прозрачный слой размером с кадр для содержимого левой панели (nil — слой недоступен).
+func (g *Game) leftLayerFor(screen *ebiten.Image) *ebiten.Image {
+	b := screen.Bounds()
+	if b.Min != (image.Point{}) || b.Dx() < 8 || b.Dy() < 8 {
+		return nil
+	}
+	if g.leftLayer == nil || g.leftLayer.Bounds().Dx() != b.Dx() || g.leftLayer.Bounds().Dy() != b.Dy() {
+		g.leftLayer = ebiten.NewImage(b.Dx(), b.Dy())
+	}
+	return g.leftLayer
+}
+
+// compositeFaded накладывает область r слоя src на dst; у верхней и нижней кромок (по fade пикселей) прозрачность
+// плавно растёт к краю, если там есть спрятанное содержимое (top, bottom).
+func compositeFaded(dst, src *ebiten.Image, r image.Rectangle, fade int, top, bottom bool) {
+	if r.Empty() {
+		return
+	}
+	fade = max(0, min(fade, r.Dy()/2))
+	mid := r
+	if top {
+		mid.Min.Y += fade
+	}
+	if bottom {
+		mid.Max.Y -= fade
+	}
+	if !mid.Empty() {
+		op := &ebiten.DrawImageOptions{}
+		op.GeoM.Translate(float64(mid.Min.X), float64(mid.Min.Y))
+		dst.DrawImage(src.SubImage(mid).(*ebiten.Image), op)
+	}
+	strip := func(y int, a float64) {
+		row := image.Rect(r.Min.X, y, r.Max.X, y+1)
+		op := &ebiten.DrawImageOptions{}
+		op.GeoM.Translate(float64(row.Min.X), float64(row.Min.Y))
+		op.ColorScale.ScaleAlpha(float32(a))
+		dst.DrawImage(src.SubImage(row).(*ebiten.Image), op)
+	}
+	for i := 0; i < fade; i++ {
+		a := (float64(i) + 0.5) / float64(fade)
+		a *= a // квадратичный спад мягче на кромке
+		if top {
+			strip(r.Min.Y+i, a)
+		}
+		if bottom {
+			strip(r.Max.Y-1-i, a)
+		}
+	}
 }
 
 func (g *Game) header(s string, x, y int) int {
@@ -108,13 +169,6 @@ func (g *Game) kv(k, v string, x, y, w int, c color.Color) int {
 	return y + 19
 }
 
-func (g *Game) centerOn(x, y float64) {
-	g.cam.CX, g.cam.CY = x, y
-	if g.cam.Z < 1.5 {
-		g.cam.Z = 1.5
-	}
-}
-
 // ---------------------------------------------------------------------
 
 const postureTip = "Оборона: меньше потерь и расход снарядов, фронт не продвигается. Активная оборона: локальные атаки. Наступление: больше потерь и расход, давление по всей линии направления."
@@ -131,7 +185,7 @@ func (g *Game) tabFront(x, y, w int) int {
 	u.rowSize = fitRow(sim.PostureNames[:], bw, 26)
 	for p := 0; p < 3; p++ {
 		if u.ButtonState(x+p*(bw+4), y, bw, 26, sim.PostureNames[p], same && v.Posture[0] == p, true) {
-			g.sess.Send(sim.Command{Kind: sim.CmdPosture, Int: p})
+			g.send(sim.Command{Kind: sim.CmdPosture, Int: p})
 		}
 	}
 	u.rowSize = 0
@@ -147,7 +201,7 @@ func (g *Game) tabFront(x, y, w int) int {
 		g.mode = modeMain
 	}
 	if u.ButtonState(x+w/2+4, y, w/2-4, 26, "Снять", false, v.HasMain) {
-		g.sess.Send(sim.Command{Kind: sim.CmdMainEffort, Int: 0})
+		g.send(sim.Command{Kind: sim.CmdMainEffort, Int: 0})
 	}
 	u.Tooltip(x, y, w, 26, fmt.Sprintf("В радиусе %.0f км от метки сила ×%.1f, остальная часть того же направления ослабевает.", g.cat.Rules.MainEffortKm, g.cat.Rules.MainEffortMult))
 	y += 36
@@ -155,6 +209,7 @@ func (g *Game) tabFront(x, y, w int) int {
 	y = g.frontTable(x, y, w)
 	y = g.para("Позиция: О — оборона, А — активная оборона, Н — наступление.", x, y, w, colDim)
 	y += 6
+	y = g.supplyNodes(x, y, w)
 	if len(v.VictoryCities) > 0 {
 		y = g.header("Победа России", x, y)
 		y = g.para("Нужно одновременно удерживать все города:", x, y, w, colDim)
@@ -185,7 +240,7 @@ func (g *Game) tabFront(x, y, w int) int {
 			lbl = "Кампания доступна через " + fmtMin(wait)
 		}
 		if u.ButtonState(x, y, w, 26, lbl, false, ok) {
-			g.sess.Send(sim.Command{Kind: sim.CmdPropaganda})
+			g.send(sim.Command{Kind: sim.CmdPropaganda})
 		}
 		u.Tooltip(x, y, w, 26, fmt.Sprintf("Деньги (%s) в обмен на мораль. Цена растёт с моралью, прирост убывает; перезарядка %.0f ч.", g.money(r.PropagandaCost), r.PropagandaCooldownH))
 		y += 34
@@ -196,7 +251,7 @@ func (g *Game) tabFront(x, y, w int) int {
 		reason := g.mobReady(mb)
 		lbl := mb.Name
 		if u.ButtonState(x, y, w, 26, lbl, false, reason == "") {
-			g.sess.Send(sim.Command{Kind: sim.CmdMobilize, Item: mb.ID})
+			g.send(sim.Command{Kind: sim.CmdMobilize, Item: mb.ID})
 		}
 		tip := fmt.Sprintf("+%.0f тыс. человек на фронт. Мораль %+.0f, выпуск заводов −%.0f%%.", mb.Men, mb.Morale, mb.Labor*100)
 		if mb.Foreign {
@@ -234,7 +289,7 @@ func (g *Game) dirAt(x, y float64) int {
 func (g *Game) alloc(d int, delta float64) {
 	a := g.view.Alloc
 	a[d] = math.Max(0, a[d]+delta)
-	g.sess.Send(sim.Command{Kind: sim.CmdAlloc, Vals: a[:]})
+	g.send(sim.Command{Kind: sim.CmdAlloc, Vals: a[:]})
 }
 
 func (g *Game) mobReady(mb data.Mobilization) string {
@@ -301,13 +356,13 @@ func (g *Game) tabOrders(x, y, w int) int {
 		drawText(u.screen, fitText(name, 14, float64(w-110)), float64(x), float64(y), 14, colText, 0)
 		drawText(u.screen, rem, float64(x+w-92), float64(y), 14, colAccent, 2)
 		if u.Button(x+w-86, y-2, 26, 20, "▲") {
-			g.sess.Send(sim.Command{Kind: sim.CmdOrderMove, Int: i, Count: -1})
+			g.send(sim.Command{Kind: sim.CmdOrderMove, Int: i, Count: -1})
 		}
 		if u.Button(x+w-58, y-2, 26, 20, "▼") {
-			g.sess.Send(sim.Command{Kind: sim.CmdOrderMove, Int: i, Count: 1})
+			g.send(sim.Command{Kind: sim.CmdOrderMove, Int: i, Count: 1})
 		}
 		if u.Button(x+w-30, y-2, 26, 20, "×") {
-			g.sess.Send(sim.Command{Kind: sim.CmdOrderDel, Int: i})
+			g.send(sim.Command{Kind: sim.CmdOrderDel, Int: i})
 		}
 		y += 20
 		c := colGood
@@ -319,6 +374,9 @@ func (g *Game) tabOrders(x, y, w int) int {
 			why := "нет ресурсов"
 			if o.Full {
 				why = "арсенал полон"
+			}
+			if o.Empty {
+				why = "склад пуст"
 			}
 			drawText(u.screen, why, float64(x+w-86), float64(y-4), 12, colBad, 0)
 		}
@@ -341,6 +399,10 @@ func (g *Game) tabOrders(x, y, w int) int {
 		}
 	}
 	for _, f := range g.cat.Front {
+		// Расконсервация с пустого хранения не выпустит ничего (sim.storageOK): такую позицию не предлагаем.
+		if f.ID == "armor_storage" && v.Storage.Armor < 10 || f.ID == "artillery_storage" && v.Storage.Artillery < 10 {
+			continue
+		}
 		if v.Unlocked[f.ID] {
 			items = append(items, item{f.ID, f.Cap})
 		}
@@ -356,13 +418,13 @@ func (g *Game) tabOrders(x, y, w int) int {
 			drawText(u.screen, fitText(g.cat.ItemName(it.id), 13, float64(w-130)), float64(x+6), float64(y), 13, colText, 0)
 			u.Tooltip(x, y, w-130, 18, fmt.Sprintf("%s\nСтоимость: %s\nМощность: %.1f очков\n%s", g.cat.ItemName(it.id), resText(g.view.Side, cost), pts, g.itemDesc(it.id)))
 			if u.Button(x+w-124, y-2, 38, 20, "+1") {
-				g.sess.Send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 1})
+				g.send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 1})
 			}
 			if u.Button(x+w-82, y-2, 40, 20, "+10") {
-				g.sess.Send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 10})
+				g.send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 10})
 			}
 			if u.Button(x+w-38, y-2, 38, 20, "∞") {
-				g.sess.Send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 0})
+				g.send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 0})
 			}
 			y += 22
 		}
@@ -408,7 +470,7 @@ func (g *Game) tabArsenal(x, y, w int) int {
 			col = colWarn
 		}
 		y = g.kv("Арсенал: занято места", fmt.Sprintf("%.0f / %.0f", v.ArsenalUsed, capA), x, y, w, col)
-		g.ui.Tooltip(x, y-20, w, 20, "Вместимость арсеналов в очках мощности боеприпасов. Пока арсенал полон, заказы на ракеты, дроны и ЗУР стоят; при ударе по арсеналу излишек сгорает.")
+		g.ui.Tooltip(x, y-20, w, 20, "Вместимость арсеналов в очках мощности боеприпасов. Пока арсенал полон, заказы на ракеты, дроны и ЗУР стоят; при ударе по складам сгорает всё, что не помещается в скрытую вместимость.")
 		y += 6
 	}
 	y = g.header("Ударные средства", x, y)
@@ -456,14 +518,24 @@ func (g *Game) tabArsenal(x, y, w int) int {
 			m := g.cat.MunitionByID[id]
 			on := v.KeepStock[id]
 			lbl := fmt.Sprintf("Держать запас %s (≤ %.0f)", m.Short, v.LowInterceptor[id])
-			if g.ui.ButtonState(x, y, w, 26, lbl, on, true) {
+			canMake := v.Unlocked[id]
+			if g.ui.ButtonState(x, y, w, 26, lbl, on && canMake, canMake || on) {
 				k := 1
 				if on {
 					k = 0
 				}
-				g.sess.Send(sim.Command{Kind: sim.CmdKeepStock, Item: id, Int: k})
+				g.send(sim.Command{Kind: sim.CmdKeepStock, Item: id, Int: k})
 			}
-			g.ui.Tooltip(x, y, w, 26, m.Name+": при запасе не больше порога в госзаказ добавляется партия ЗУР.")
+			tip := m.Name + ": при запасе не больше порога в госзаказ добавляется партия ЗУР."
+			if !canMake {
+				tip = m.Name + ": производства нет, запас пополняет только помощь партнёров."
+				for _, im := range g.cat.Sides[v.Side].Imports {
+					if im.Item == id {
+						tip = m.Name + ": производства нет, запас пополняют помощь партнёров и закупка («" + im.Name + "»)."
+					}
+				}
+			}
+			g.ui.Tooltip(x, y, w, 26, tip)
 			y += 30
 		}
 	}
@@ -605,7 +677,7 @@ func (g *Game) munitionSources(id string) []cand {
 		}
 	}
 	for _, b := range v.Buildings {
-		if !b.Operational() || b.Budget < 1 {
+		if !b.Operational() || b.Budget < 1 || g.munitionBusy(b.ID, id) != "" {
 			continue
 		}
 		for _, p := range g.cat.BuildingByID[b.Type].Launch {
@@ -638,13 +710,16 @@ func (g *Game) tabBuild(x, y, w int) int {
 		}
 		cost := data.ToRes(bt.Cost)
 		afford := v.Res.Covers(cost, 1)
-		fillRect(u.screen, float64(x-4), float64(y-4), float64(w+8), 1, color.RGBA{255, 255, 255, 40})
+		fillRect(u.screen, float64(x-4), float64(y-4), float64(w+8), 1, color.RGBA{40, 40, 40, 40})
 		drawBold(u.screen, bt.Name, float64(x), float64(y), 14, colText, 0)
 		y += 20
 		y = g.para(fmt.Sprintf("%s · %.0f ч", resText(g.view.Side, cost), bt.BuildHours), x, y, w, colDim)
 		y = g.para(bt.Desc, x, y, w, colDim)
 		if bt.NeedCityKm > 0 {
 			y = g.para(fmt.Sprintf("Только возле своего города (от %d тыс. жителей, не дальше %.0f км).", g.cat.Rules.CityMinPop/1000, bt.NeedCityKm), x, y, w, colWarn)
+		}
+		if bt.NeedNear != "" {
+			y = g.para(fmt.Sprintf("Только не дальше %.0f км от своего объекта «%s».", bt.NearKm, g.cat.ItemName(bt.NeedNear)), x, y, w, colWarn)
 		}
 		if u.ButtonState(x, y, 140, 24, "Строить", g.mode == modeBuild && g.buildType == bt.ID, afford) {
 			g.mode, g.buildType = modeBuild, bt.ID
@@ -679,7 +754,7 @@ func (g *Game) tabScience(x, y, w int) int {
 	drawText(u.screen, "Финансирование:", float64(x), float64(y+3), 14, colDim, 0)
 	for k := 0; k <= 3; k++ {
 		if u.ButtonState(x+130+k*44, y, 40, 22, fmt.Sprintf("%d", k), v.ResFund == k, true) {
-			g.sess.Send(sim.Command{Kind: sim.CmdResFund, Int: k})
+			g.send(sim.Command{Kind: sim.CmdResFund, Int: k})
 		}
 	}
 	u.Tooltip(x, y, w, 22, fmt.Sprintf("Каждый уровень: +1.5 очка/ч за %s/ч", g.money(g.cat.Rules.ResearchFundCost)))
@@ -752,7 +827,24 @@ func (g *Game) tabImport(x, y, w int) int {
 		if im.Requires != "" && !v.Researched[im.Requires] {
 			info = "требует: " + g.cat.TechByID[v.Side][im.Requires].Name
 		}
-		drawText(u.screen, info, float64(x), float64(y), 13, colDim, 0)
+		// Место на складах под ресурс: если партия целиком не влезает, берётся сколько влезет.
+		room := g.importRoom(im)
+		infoCol := colDim
+		avail := ok // доступна без учёта места: автозакупку можно включать и выключать и при полных складах
+		if ok && room < im.Amount {
+			if room < sim.ImportPartMin(im) {
+				if g.cat.MunitionByID[im.Item] != nil {
+					info += ", арсенал полон"
+				} else {
+					info += ", склады полны"
+				}
+				ok = false
+			} else {
+				info += fmt.Sprintf(", влезет %.0f из %.0f", math.Floor(room), im.Amount)
+			}
+			infoCol = colWarn
+		}
+		drawText(u.screen, info, float64(x), float64(y), 13, infoCol, 0)
 		y += 20
 		// Купить один раз, пачкой ×5 и ×10 (покупается столько, на сколько хватает денег) и автозакупка по порогу.
 		afford := ok && v.Res[data.ResMoney] >= price
@@ -764,17 +856,17 @@ func (g *Game) tabImport(x, y, w int) int {
 				lbl, bw = fmt.Sprintf("×%d", n), 52
 			}
 			if u.ButtonState(bx, y, bw, 26, lbl, false, afford) {
-				g.sess.Send(sim.Command{Kind: sim.CmdImport, Item: im.ID, Count: n})
+				g.send(sim.Command{Kind: sim.CmdImport, Item: im.ID, Count: n})
 			}
 			bx += bw + 6
 		}
 		if im.AutoBelow > 0 {
-			if u.ButtonState(bx, y, w-(bx-x), 26, fmt.Sprintf("Авто: ниже %.0f", im.AutoBelow), v.AutoImport[im.ID], ok) {
+			if u.ButtonState(bx, y, w-(bx-x), 26, fmt.Sprintf("Авто: ниже %.0f", im.AutoBelow), v.AutoImport[im.ID], avail || v.AutoImport[im.ID]) {
 				on := 1
 				if v.AutoImport[im.ID] {
 					on = 0
 				}
-				g.sess.Send(sim.Command{Kind: sim.CmdAutoImport, Item: im.ID, Int: on})
+				g.send(sim.Command{Kind: sim.CmdAutoImport, Item: im.ID, Int: on})
 			}
 			u.Tooltip(bx, y, w-(bx-x), 26, fmt.Sprintf("Автозакупка: когда запас ниже %.0f, партия заказывается сама (если нет такой же в пути и денег больше %s). Включено — повторное нажатие выключает.", im.AutoBelow, g.money(sim.AutoImportReserve(g.cat.Rules, g.view.Income)+price)))
 		}
@@ -782,7 +874,7 @@ func (g *Game) tabImport(x, y, w int) int {
 	}
 	y += 6
 	y = g.header("Продажа излишков", x, y)
-	y = g.para(fmt.Sprintf("Топливо и сталь можно продать за деньги по невыгодному курсу; остаток %.0f не трогается.", g.cat.Rules.SellKeepMin), x, y, w, colDim)
+	y = g.para(fmt.Sprintf("Переполнение складов продаётся само. Топливо и сталь можно продать и вручную по невыгодному курсу; остаток %.0f не трогается.", g.cat.Rules.SellKeepMin), x, y, w, colDim)
 	for _, k := range []string{"fuel", "steel"} {
 		rate := g.cat.Rules.SellRate[k]
 		idx := 0
@@ -793,7 +885,7 @@ func (g *Game) tabImport(x, y, w int) int {
 		}
 		have := v.Res[idx]
 		room := math.Max(0, have-g.cat.Rules.SellKeepMin)
-		drawText(u.screen, fmt.Sprintf("%s: %.0f (можно продать %.0f по %s за единицу)", data.ResNames[idx], have, room, g.money(rate)), float64(x), float64(y), 13, colText, 0)
+		drawText(u.screen, fitText(fmt.Sprintf("%s: %.0f (можно продать %.0f по %s за ед.)", data.ResNames[idx], have, room, g.money(rate)), 13, float64(w)), float64(x), float64(y), 13, colText, 0)
 		y += 20
 		bx := x
 		for _, n := range []int{500, 2000, 0} {
@@ -806,7 +898,7 @@ func (g *Game) tabImport(x, y, w int) int {
 				bw = 110
 			}
 			if u.ButtonState(bx, y, bw, 26, lbl, false, room >= 1) {
-				g.sess.Send(sim.Command{Kind: sim.CmdSell, Item: "res:" + k, Count: n})
+				g.send(sim.Command{Kind: sim.CmdSell, Item: "res:" + k, Count: n})
 			}
 			bx += bw + 6
 		}
@@ -840,7 +932,7 @@ func (g *Game) tabIntel(x, y, w int) int {
 	v := g.view
 	y = g.palantirBlock(x, y, w)
 	y = g.header("Агентура и OSINT", x, y)
-	y = g.para(fmt.Sprintf("Случайные донесения о вражеских объектах с точными координатами (данные стареют). Финансирование ускоряет их в 2.5 раза за %s/ч.", g.money(g.cat.Rules.AgentFundCost)), x, y, w, colDim)
+	y = g.para(fmt.Sprintf("Случайные донесения о вражеских объектах с точными координатами (данные стареют). Финансирование ускоряет их в 2.5 раза за %s/ч; агенты работают и плата списывается с начала войны.", g.money(g.cat.Rules.AgentFundCost)), x, y, w, colDim)
 	lbl := "Финансировать"
 	if v.AgentFund {
 		lbl = "Финансирование включено"
@@ -850,7 +942,7 @@ func (g *Game) tabIntel(x, y, w int) int {
 		if v.AgentFund {
 			f = 0
 		}
-		g.sess.Send(sim.Command{Kind: sim.CmdAgentFund, Int: f})
+		g.send(sim.Command{Kind: sim.CmdAgentFund, Int: f})
 	}
 	y += 34
 	y = g.header("Спутники", x, y)
@@ -869,8 +961,7 @@ func (g *Game) tabIntel(x, y, w int) int {
 		drawText(u.screen, st, float64(x+w-60), float64(y), 13, colText, 2)
 		if u.Button(x+w-54, y-2, 54, 20, "трасса") {
 			g.layers["sats"] = true
-			g.centerOn(s.Pass.X0+s.Pass.DX*s.Pass.L/2, s.Pass.Y0+s.Pass.DY*s.Pass.L/2)
-			g.cam.Z = 0.8
+			g.flyTo(s.Pass.X0+s.Pass.DX*s.Pass.L/2, s.Pass.Y0+s.Pass.DY*s.Pass.L/2, 0.8)
 		}
 		y += 22
 	}
@@ -962,7 +1053,6 @@ func (g *Game) tabLog(x, y, w int) int {
 // ---------------------------------------------------------------------
 
 func (g *Game) tabMissions(x, y, w int) int {
-	u := &g.ui
 	v := g.view
 	if len(v.Sanctions) > 0 {
 		return g.tabSanctions(x, y, w)
@@ -971,33 +1061,119 @@ func (g *Game) tabMissions(x, y, w int) int {
 		y = g.tabAirspace(x, y, w)
 		y += 8
 	}
+	if v.EscSide >= 0 {
+		y = g.escalationBlock(x, y, w)
+		y += 8
+	}
 	y = g.header("Задания", x, y)
 	if len(v.Missions) == 0 {
 		return g.para("Для вашей стороны заданий нет: помощь приходит только по таймеру.", x, y, w, colDim)
 	}
-	y = g.para("За выполнение задания приходит крупный пакет помощи. Прогресс засчитывается по данным о поражении объектов.", x, y, w, colDim)
+	y = g.para("За выполнение задания приходит крупный пакет помощи. Прогресс засчитывается по данным о поражении объектов, сбитым целям и удержанию городов.", x, y, w, colDim)
 	y += 4
-	for _, m := range v.Missions {
-		c := colText
-		status := fmt.Sprintf("%.0f / %.0f", m.Progress, m.Target)
-		switch {
-		case m.Done:
-			c, status = colGood, "выполнено"
-		case m.Failed:
-			c, status = colBad, "провалено"
+	for _, grp := range missionGroups(v.Missions) {
+		y = g.header(grp.name, x, y)
+		for _, m := range grp.list {
+			y = g.missionCard(m, x, y, w)
 		}
-		drawBold(u.screen, m.Title, float64(x), float64(y), 14, c, 0)
-		drawText(u.screen, status, float64(x+w), float64(y+1), 13, c, 2)
-		y += 22
-		if !m.Done && !m.Failed {
-			u.Bar(x, y, w, 8, m.Progress/math.Max(m.Target, 0.001), colAccent)
-			y += 14
-		}
-		y = g.para(m.Hint, x, y, w, colDim)
-		y = g.para("Награда: "+m.Reward, x, y, w, colText)
-		y += 10
+		y += 4
 	}
 	return y
+}
+
+// missionGroup — раздел вкладки заданий.
+type missionGroup struct {
+	name string
+	list []sim.MissionView
+}
+
+// missionGroups раскладывает задания по разделам в порядке появления; внутри раздела активные идут выше завершённых.
+func missionGroups(ms []sim.MissionView) []missionGroup {
+	var out []missionGroup
+	idx := map[string]int{}
+	for _, m := range ms {
+		name := m.Group
+		if name == "" {
+			name = "Прочее"
+		}
+		i, ok := idx[name]
+		if !ok {
+			i = len(out)
+			idx[name] = i
+			out = append(out, missionGroup{name: name})
+		}
+		out[i].list = append(out[i].list, m)
+	}
+	order := map[string]int{"ПВО": 0, "Удары по тылу": 1, "Фронт и города": 2, "Защита объектов": 3}
+	rank := func(n string) int {
+		if r, ok := order[n]; ok {
+			return r
+		}
+		return len(order)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].name) < rank(out[j].name) })
+	for i := range out {
+		l := out[i].list
+		sort.SliceStable(l, func(a, b int) bool { return !l[a].Done && !l[a].Failed && (l[b].Done || l[b].Failed) })
+	}
+	return out
+}
+
+// escalationBlock — индекс эскалации стороны, у которой он есть: у неё самой это «ваша эскалация», у противника — «эскалация противника».
+func (g *Game) escalationBlock(x, y, w int) int {
+	u := &g.ui
+	v := g.view
+	e := g.cat.Sides[v.EscSide].Escalation
+	if e == nil || len(e.Levels) == 0 {
+		return y
+	}
+	title := "Эскалация противника"
+	if v.EscSide == v.Side {
+		title = "Эскалация"
+	}
+	y = g.header(title, x, y)
+	lvl := e.Levels[v.EscLevel]
+	drawBold(u.screen, lvl.Name, float64(x), float64(y), 14, colWarn, 0)
+	drawText(u.screen, fmt.Sprintf("%d / %d", v.EscLevel, len(e.Levels)-1), float64(x+w), float64(y+1), 13, colWarn, 2)
+	y += 22
+	top := e.Levels[len(e.Levels)-1].Min * 1.25
+	u.Bar(x, y, w, 8, v.Escalation/math.Max(top, 1), colBad)
+	for _, l := range e.Levels[1:] {
+		tx := float64(x) + float64(w)*l.Min/math.Max(top, 1)
+		fillRect(u.screen, tx-1, float64(y-2), 2, 12, colText)
+	}
+	y += 16
+	hint := "Индекс растёт от массированных ударов по энергетике и Киеву и затухает со временем."
+	if lvl.Accel > 0 {
+		hint = fmt.Sprintf("Таймерные санкции вводятся на %.0f%% раньше. ", lvl.Accel*100) + hint
+	}
+	if v.EscLevel+1 < len(e.Levels) {
+		hint += fmt.Sprintf(" До ступени «%s» — %.0f очков.", e.Levels[v.EscLevel+1].Name, math.Max(0, e.Levels[v.EscLevel+1].Min-v.Escalation))
+	}
+	return g.para(hint, x, y, w, colDim)
+}
+
+// missionCard — одно задание: заголовок, прогресс, подсказка и награда.
+func (g *Game) missionCard(m sim.MissionView, x, y, w int) int {
+	u := &g.ui
+	c := colText
+	status := fmt.Sprintf("%.0f / %.0f", m.Progress, m.Target)
+	switch {
+	case m.Done:
+		c, status = colGood, "выполнено"
+	case m.Failed:
+		c, status = colBad, "провалено"
+	}
+	drawBold(u.screen, m.Title, float64(x), float64(y), 14, c, 0)
+	drawText(u.screen, status, float64(x+w), float64(y+1), 13, c, 2)
+	y += 22
+	if !m.Done && !m.Failed {
+		u.Bar(x, y, w, 8, m.Progress/math.Max(m.Target, 0.001), colAccent)
+		y += 14
+	}
+	y = g.para(m.Hint, x, y, w, colDim)
+	y = g.para("Награда: "+m.Reward, x, y, w, colText)
+	return y + 10
 }
 
 // tabSanctions — санкции против стороны (аналог помощи и заданий у противника).
@@ -1007,6 +1183,10 @@ func (g *Game) tabSanctions(x, y, w int) int {
 	y = g.header("Санкции", x, y)
 	y = g.para("Запад вводит пакеты санкций по графику и в ответ на ваши действия. Штрафы действуют до конца войны и складываются (не больше 75% по каждому виду).", x, y, w, colDim)
 	y += 4
+	if v.EscSide == v.Side {
+		y = g.escalationBlock(x, y, w)
+		y += 6
+	}
 	y = g.header("Действуют сейчас", x, y)
 	if len(v.SanctionTotal) == 0 {
 		y = g.label("Санкций пока нет", x, y, colDim)
@@ -1136,21 +1316,36 @@ func (g *Game) frontTable(x, y, w int) int {
 		for p := 0; p < 3; p++ {
 			bx := x + lw + d*cw + (cw-3*pb-2*pg)/2 + p*(pb+pg)
 			if u.ButtonState(bx, y, pb, 26, short[p], v.Posture[d] == p, true) {
-				g.sess.Send(sim.Command{Kind: sim.CmdPosture, Int: p, Count: d + 1})
+				g.send(sim.Command{Kind: sim.CmdPosture, Int: p, Count: d + 1})
 			}
 			u.Tooltip(bx, y, pb, 26, sim.DirNames[d]+": "+sim.PostureNames[p]+". "+postureTip)
 		}
 	}
 	y += 32
 	drawText(u.screen, "Пополнение", float64(x), float64(y+5), 13, colDim, 0)
+	anyFront := false
+	for d := 0; d < nd; d++ {
+		if v.Front[d].Tiles > 0 {
+			anyFront = true
+		}
+	}
 	for d := 0; d < nd; d++ {
 		bx := x + lw + d*cw + (cw-22)/2
-		drawText(u.screen, fmt.Sprintf("%.0f%%", v.Alloc[d]*100), col(d), float64(y+5), 13, colText, 1)
-		if u.Button(bx-12, y+24, 22, 22, "−") {
+		// Направление без фронта пополнений не получает (sim.fedDirs): доля не показывается и не меняется.
+		fed := !anyFront || v.Front[d].Tiles > 0
+		if !fed {
+			drawText(u.screen, "нет фронта", col(d), float64(y+5), 12, colDim, 1)
+		} else {
+			drawText(u.screen, fmt.Sprintf("%.0f%%", v.Alloc[d]*100), col(d), float64(y+5), 13, colText, 1)
+		}
+		if u.ButtonState(bx-12, y+24, 22, 22, "−", false, fed) {
 			g.alloc(d, -0.1)
 		}
-		if u.Button(bx+12, y+24, 22, 22, "+") {
+		if u.ButtonState(bx+12, y+24, 22, 22, "+", false, fed) {
 			g.alloc(d, 0.1)
+		}
+		if !fed {
+			u.Tooltip(bx-12, y+24, 46, 22, sim.DirNames[d]+": нет фронта, пополнения идут на другие направления.")
 		}
 	}
 	y += 54
@@ -1160,12 +1355,15 @@ func (g *Game) frontTable(x, y, w int) int {
 			t, c := val(v.Front[d])
 			drawText(u.screen, t, col(d), float64(y), 14, c, 1)
 		}
+		if strings.HasPrefix(label, "Люди") || strings.HasPrefix(label, "Бронетехника") || strings.HasPrefix(label, "Артиллерия") || strings.HasPrefix(label, "FPV") {
+			u.Tooltip(x, y-2, lw+nd*cw, 20, "Число после «+» — резерв направления с узким фронтом: излишек сил, который не нужен на короткой линии. Резерв не воюет, но возвращается в бой при расширении фронта и добирается на нехватку.")
+		}
 		y += 20
 	}
-	row("Люди, тыс.", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.1f", f.Men), colText })
-	row("Бронетехника", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.0f", f.Armor), colText })
-	row("Артиллерия", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.0f", f.Artillery), colText })
-	row("FPV-дроны", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.0f", f.FPV), colText })
+	row("Люди, тыс.", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.1f", f.Men) + resSuffix(f.Reserve[0], "%.0f"), colText })
+	row("Бронетехника", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.0f", f.Armor) + resSuffix(f.Reserve[1], "%.0f"), colText })
+	row("Артиллерия", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.0f", f.Artillery) + resSuffix(f.Reserve[2], "%.0f"), colText })
+	row("FPV-дроны", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.0f", f.FPV) + resSuffix(f.Reserve[3], "%.0f"), colText })
 	row("Снабжение", func(f sim.Direction) (string, color.Color) {
 		return fmt.Sprintf("%.0f%%", f.Supply*100), colorForFrac(f.Supply)
 	})
@@ -1181,8 +1379,145 @@ func (g *Game) frontTable(x, y, w int) int {
 		}
 		return fmt.Sprintf("%+d", (f.GainedH-f.LostH)*25), c
 	})
-	return y + 12
+	y += 12
+	if v.War {
+		for _, h := range g.frontHints() {
+			y = g.para(h, x, y, w, colWarn)
+		}
+	}
+	return y
+}
+
+// frontHints — подсказки по фронту: что мешает отбить территорию или держать линию.
+func (g *Game) frontHints() []string {
+	v := g.view
+	var out []string
+	allDef, anyTiles := true, false
+	for d := 0; d < sim.NumDir; d++ {
+		if v.Front[d].Tiles > 0 {
+			anyTiles = true
+			if v.Posture[d] != 0 {
+				allDef = false
+			}
+		}
+	}
+	if anyTiles && allDef {
+		out = append(out, "Все направления в обороне: сила атаки равна нулю, потерянные тайлы не вернуть. Переведите нужное направление в активную оборону или наступление.")
+	}
+	fpvOrdered := false
+	for _, o := range v.Orders {
+		if o.Item == "fpv" || o.Item == "fpv_fiber" || o.Item == "fpv_ai" {
+			fpvOrdered = true
+		}
+	}
+	fpv := 0.0
+	for d := 0; d < sim.NumDir; d++ {
+		fpv += v.Front[d].FPV
+	}
+	if !fpvOrdered && fpv < 500 {
+		out = append(out, "FPV почти нет и они не заказаны: добавьте FPV в госзаказ, иначе фронт слабеет.")
+	}
+	return out
 }
 
 // unit — единица денег стороны игрока: «млн руб.» у России, «млн грн» у Украины.
 func (g *Game) money(v float64) string { return data.MoneyText(g.view.Side, v) }
+
+// importRoom — сколько единиц ресурса из закупки im ещё поместится на склады с учётом заказанного (для не ресурсов — без предела).
+func (g *Game) importRoom(im data.ImportOffer) float64 {
+	v := g.view
+	if g.cat.MunitionByID[im.Item] != nil {
+		return sim.ArsenalRoom(g.cat, im.Item, v.ArsenalUsed, v.StorageCap["arsenal"], v.Deliveries)
+	}
+	if !strings.HasPrefix(im.Item, "res:") {
+		return math.Inf(1)
+	}
+	k := strings.TrimPrefix(im.Item, "res:")
+	capK, ok := v.StorageCap[k]
+	if !ok {
+		return math.Inf(1)
+	}
+	have := 0.0
+	for i, rk := range data.ResKeys {
+		if rk == k {
+			have = v.Res[i]
+		}
+	}
+	for _, d := range v.Deliveries {
+		if d.Item == im.Item {
+			have += d.Amount
+		}
+	}
+	return math.Max(0, capK-have)
+}
+
+// supplyNodes — узлы снабжения направлений, худшие сверху: что чинить, чтобы поднять снабжение. Клик выделяет узел на карте.
+func (g *Game) supplyNodes(x, y, w int) int {
+	u := &g.ui
+	v := g.view
+	type node struct {
+		b    *sim.Building
+		dir  int
+		frac float64
+	}
+	var nodes []node
+	for i := range v.Buildings {
+		b := &v.Buildings[i]
+		if b.Side != v.Side || b.Built < 1 {
+			continue
+		}
+		bt := g.cat.BuildingByID[b.Type]
+		if bt == nil || bt.Supply <= 0 {
+			continue
+		}
+		d := b.Dir
+		if d < 0 {
+			d = g.dirAt(b.X, b.Y)
+		}
+		nodes = append(nodes, node{b, d, b.Frac()})
+	}
+	y = g.header("Узлы снабжения", x, y)
+	if len(nodes) == 0 {
+		return g.para("Узлов снабжения нет.", x, y, w, colDim)
+	}
+	sort.Slice(nodes, func(i, j int) bool {
+		if nodes[i].frac != nodes[j].frac {
+			return nodes[i].frac < nodes[j].frac
+		}
+		return nodes[i].b.ID < nodes[j].b.ID
+	})
+	shown := 0
+	for _, n := range nodes {
+		if n.frac >= 0.999 || shown >= 8 {
+			break
+		}
+		state := ""
+		switch {
+		case n.b.Repairing:
+			state = ", чинится"
+		case !n.b.Repair:
+			state = ", ремонт выключен"
+		}
+		lbl := fmt.Sprintf("%s: %s %.0f%%%s", sim.DirNames[n.dir], n.b.Name, n.frac*100, state)
+		if u.ButtonState(x, y, w, 24, fitText(lbl, 13, float64(w-12)), g.sel.Kind == "building" && g.sel.ID == n.b.ID, true) {
+			g.multi = nil
+			g.sel = Selection{Kind: "building", ID: n.b.ID}
+			g.centerOn(n.b.X, n.b.Y)
+		}
+		u.Tooltip(x, y, w, 24, "Узел снабжения направления. Чем он целее, тем выше снабжение и мощь фронта. Клик — показать на карте.")
+		y += 28
+		shown++
+	}
+	if shown == 0 {
+		return g.para("Все узлы снабжения целы.", x, y, w, colGood)
+	}
+	return y + 6
+}
+
+// resSuffix — «+N» к значению направления: сколько копится в резерве узкого фронта (в бою не участвует).
+func resSuffix(v float64, format string) string {
+	if v < 0.5 {
+		return ""
+	}
+	return " +" + fmt.Sprintf(format, v)
+}

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/gob"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -17,16 +18,23 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/exrise/droneebla/internal/ai"
+	"github.com/exrise/droneebla/internal/crash"
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/sim"
+	"github.com/exrise/droneebla/internal/version"
 	"github.com/exrise/droneebla/internal/world"
 )
 
+// SurrenderTeamMsg — отказ в капитуляции, когда за сторону играют несколько человек: решать за остальных нельзя.
+const SurrenderTeamMsg = "Сдаться можно, только если вы один на своей стороне"
+
 // Version — версия протокола.
-const Version = 15
+const Version = 21
 
 // DefaultPort — порт по умолчанию.
 const DefaultPort = 27015
@@ -41,18 +49,58 @@ type Session interface {
 	Lobby() *LobbyState // лобби сетевой игры (nil — не сетевая)
 	PickSide(side int)  // выбрать сторону в лобби
 	StartGame()         // начать партию (только хост)
+	SendNote(n Note)    // голосовой дебаг-комментарий: хост сохраняет и распознаёт речь
 	ToggleBot(side int) // добавить или убрать бота за сторону (только хост, до начала партии)
 	IsHost() bool
 	Sandbox() bool
 	Status() string // "" — идёт игра
+	Lost() bool     // связь с хостом потеряна окончательно (переподключение не удалось)
 	Save(path string) error
 	Close()
 }
+
+// StatusLobby — состояние клиента, пока партия не началась.
+const StatusLobby = "Лобби"
 
 // Hello — первое сообщение клиента.
 type Hello struct {
 	Version  int
 	DataHash string
+	Name     string // имя игрока (пусто — «Игрок N»)
+}
+
+// PlayerName — имя этого игрока в сетевой игре; выставляет интерфейс до создания или подключения к игре.
+var PlayerName string
+
+// MaxNameRunes — предельная длина имени игрока.
+const MaxNameRunes = 20
+
+// CleanName приводит имя игрока к допустимому виду: без управляющих символов и лишних пробелов, не длиннее MaxNameRunes.
+func CleanName(s string) string {
+	var out []rune
+	space := false
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsSpace(r) {
+			space = true
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		need := 1
+		if space && len(out) > 0 {
+			need = 2 // пробел между словами и сам знак
+		}
+		if len(out)+need > MaxNameRunes {
+			break
+		}
+		if need == 2 {
+			out = append(out, ' ')
+		}
+		space = false
+		out = append(out, r)
+	}
+	return string(out)
 }
 
 // MaxPerSide — сколько игроков может играть за одну сторону; всего до 6.
@@ -114,6 +162,7 @@ type Msg struct {
 	Notice  string
 	Lobby   *LobbyState
 	Pick    *Pick
+	Voice   *VoiceChunk // кусок голосового комментария (клиент → хост)
 }
 
 // conn — gob поверх сжатого потока.
@@ -123,11 +172,46 @@ type conn struct {
 	enc *gob.Encoder
 	dec *gob.Decoder
 	mu  sync.Mutex
+	lim *limitReader // предел размера входящего сообщения (только на стороне хоста)
 }
 
-func newConn(c net.Conn) *conn {
+// maxClientMsg — самое большое сообщение от клиента (в разжатом виде): приказы малы, куски голоса — 64 КБ.
+const maxClientMsg = 4 << 20
+
+var errMsgTooBig = errors.New("слишком большое сообщение")
+
+// limitReader не даёт прочитать больше max байт между сбросами счётчика (защита от «бомбы» в сжатом потоке).
+type limitReader struct {
+	r   io.Reader
+	n   int64
+	max int64
+}
+
+func (l *limitReader) Read(p []byte) (int, error) {
+	if l.n >= l.max {
+		return 0, errMsgTooBig
+	}
+	if rem := l.max - l.n; int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	n, err := l.r.Read(p)
+	l.n += int64(n)
+	return n, err
+}
+
+func newConn(c net.Conn) *conn { return newConnLimit(c, 0) }
+
+// newConnLimit — соединение, у которого входящее сообщение не может быть больше max байт (0 — без предела).
+func newConnLimit(c net.Conn, max int64) *conn {
 	fw, _ := flate.NewWriter(c, flate.BestSpeed)
-	return &conn{c: c, fw: fw, enc: gob.NewEncoder(fw), dec: gob.NewDecoder(flate.NewReader(c))}
+	k := &conn{c: c, fw: fw, enc: gob.NewEncoder(fw)}
+	var r io.Reader = flate.NewReader(c)
+	if max > 0 {
+		k.lim = &limitReader{r: r, max: max}
+		r = k.lim
+	}
+	k.dec = gob.NewDecoder(r)
+	return k
 }
 
 func (k *conn) send(m *Msg) error {
@@ -141,6 +225,9 @@ func (k *conn) send(m *Msg) error {
 }
 
 func (k *conn) recv() (*Msg, error) {
+	if k.lim != nil {
+		k.lim.n = 0
+	}
 	var m Msg
 	err := k.dec.Decode(&m)
 	return &m, err
@@ -196,21 +283,39 @@ type Host struct {
 	dataHash string
 	ai       *ai.AI    // компьютерный противник (одиночная игра)
 	bots     [2]*ai.AI // боты за стороны в сетевой игре (добавляет хост в лобби)
+	noteDir  string    // папка голосовых комментариев партии
+	noteN    int
+	crashed  string // непусто, если симуляция упала: партия остановлена, это текст для игроков
+
+	greeting atomic.Int32 // сколько соединений сейчас проходят рукопожатие
+
+	tickHook func()            // только для тестов: вызывается в начале каждого шага цикла хоста
+	cmdHook  func(sim.Command) // только для тестов: вызывается для каждого приказа клиента перед выполнением
 }
+
+// maxGreeting — сколько соединений одновременно может проходить рукопожатие (остальные закрываются сразу).
+const maxGreeting = 16
 
 // player — подключённый клиент.
 type player struct {
 	id      int
+	name    string // имя в лобби (уникальное)
 	k       *conn
 	side    int // -1 — не выбрана
 	sending bool
 	lastEv  uint64
-	layers  [4]uint32 // контрольные суммы слоёв карты, отправленных игроку в последний раз
-	hasSent bool
+	layers  layerMemo // слои карты, отправленные игроку в последний раз
+	asm     assembler // собираемые голосовые комментарии
 }
 
 // LogDir — папка журналов партий; пусто — журнал не ведётся (например, в тестах).
 var LogDir string
+
+// KeepLogs — сколько новейших журналов партий и папок голосовых заметок хранить; 0 — не чистить.
+var KeepLogs = 30
+
+// EmergencyDir — папка аварийных сохранений (crash_<время>.sav) на случай падения симуляции; пусто — не сохранять.
+var EmergencyDir string
 
 // startLog открывает журнал партии: <LogDir>/<время>_<режим>.jsonl.
 func startLog(w *sim.World, mode string, extra map[string]any) {
@@ -229,7 +334,9 @@ func startLog(w *sim.World, mode string, extra map[string]any) {
 		extra = map[string]any{}
 	}
 	extra["protocol"] = Version
+	extra["version"] = version.Version
 	w.SetRecorder(f, mode, extra)
+	PruneLogs(LogDir, KeepLogs)
 }
 
 // NewSandbox — одиночная игра без сети.
@@ -270,49 +377,99 @@ func NewHost(w *sim.World, side int, port int, dataHash string) (*Host, error) {
 }
 
 func (h *Host) accept() {
+	defer crash.Guard("netplay.accept")
 	for {
 		c, err := h.ln.Accept()
 		if err != nil {
 			return
 		}
-		keepAlive(c)
-		k := newConn(c)
-		c.SetReadDeadline(time.Now().Add(10 * time.Second))
-		m, err := k.recv()
-		c.SetReadDeadline(time.Time{})
-		if err != nil || m.Hello == nil {
+		// Рукопожатие — в своей горутине: молчащее соединение не должно задерживать остальных.
+		if h.greeting.Add(1) > maxGreeting {
+			h.greeting.Add(-1)
 			c.Close()
 			continue
 		}
-		if m.Hello.Version != Version {
-			k.send(&Msg{Welcome: &Welcome{Error: "разные версии игры"}})
-			c.Close()
-			continue
-		}
-		if m.Hello.DataHash != h.dataHash {
-			k.send(&Msg{Welcome: &Welcome{Error: "игровые данные (папка data) у игроков различаются"}})
-			c.Close()
-			continue
-		}
-		h.mu.Lock()
-		if len(h.players) >= 2*MaxPerSide-1 {
-			h.mu.Unlock()
-			k.send(&Msg{Welcome: &Welcome{Error: "в игре уже 6 игроков"}})
-			c.Close()
-			continue
-		}
-		p := &player{id: h.nextID, k: k, side: -1}
-		h.nextID++
-		h.players = append(h.players, p)
-		h.note(fmt.Sprintf("Игрок %d подключился: %s", p.id, c.RemoteAddr().String()))
-		h.msgs = append(h.msgs, fmt.Sprintf("Игрок %d подключился", p.id))
-		ls := h.lobbyFor(p.id)
-		h.mu.Unlock()
-		k.send(&Msg{Welcome: &Welcome{ID: p.id}})
-		k.send(&Msg{Lobby: ls})
-		h.broadcastLobby(p.id)
-		go h.readPlayer(p)
+		go func() {
+			defer h.greeting.Add(-1)
+			defer crash.Guard("netplay.greet", func(any) { c.Close() })
+			h.greet(c)
+		}()
 	}
+}
+
+// greet проверяет первое сообщение нового соединения и принимает игрока.
+func (h *Host) greet(c net.Conn) {
+	keepAlive(c)
+	k := newConnLimit(c, maxClientMsg)
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	m, err := k.recv()
+	c.SetReadDeadline(time.Time{})
+	if err != nil || m.Hello == nil {
+		c.Close()
+		return
+	}
+	if m.Hello.Version != Version {
+		k.send(&Msg{Welcome: &Welcome{Error: "разные версии игры"}})
+		c.Close()
+		return
+	}
+	if m.Hello.DataHash != h.dataHash {
+		k.send(&Msg{Welcome: &Welcome{Error: "игровые данные (папка data) у игроков различаются"}})
+		c.Close()
+		return
+	}
+	h.mu.Lock()
+	if len(h.players) >= 2*MaxPerSide-1 {
+		h.mu.Unlock()
+		k.send(&Msg{Welcome: &Welcome{Error: "в игре уже 6 игроков"}})
+		c.Close()
+		return
+	}
+	p := &player{id: h.nextID, k: k, side: -1}
+	h.nextID++
+	p.name = h.uniqueName(m.Hello.Name, p.id)
+	h.players = append(h.players, p)
+	h.note(fmt.Sprintf("%s подключился: %s", p.name, c.RemoteAddr().String()))
+	h.msgs = append(h.msgs, p.name+" подключился")
+	ls := h.lobbyFor(p.id)
+	h.mu.Unlock()
+	k.send(&Msg{Welcome: &Welcome{ID: p.id}})
+	k.send(&Msg{Lobby: ls})
+	h.broadcastLobby(p.id)
+	go h.readPlayer(p)
+}
+
+// hostName — имя хоста в лобби.
+func (h *Host) hostName() string {
+	if n := CleanName(PlayerName); n != "" {
+		return n
+	}
+	return "Хост"
+}
+
+// uniqueName — имя нового игрока: чужое и пустое заменяется на «Игрок N», совпадающее с занятым получает номер (под блокировкой).
+func (h *Host) uniqueName(raw string, id int) string {
+	base := CleanName(raw)
+	if base == "" {
+		return fmt.Sprintf("Игрок %d", id)
+	}
+	name := base
+	for n := 2; h.nameTaken(name); n++ {
+		name = fmt.Sprintf("%s (%d)", base, n)
+	}
+	return name
+}
+
+func (h *Host) nameTaken(name string) bool {
+	if strings.EqualFold(name, h.hostName()) {
+		return true
+	}
+	for _, p := range h.players {
+		if strings.EqualFold(p.name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // note пишет заметку в журнал партии (под блокировкой хоста).
@@ -369,9 +526,9 @@ func (h *Host) ToggleBot(side int) {
 // lobbyFor — состояние лобби для игрока id.
 func (h *Host) lobbyFor(id int) *LobbyState {
 	ls := &LobbyState{You: id, Started: h.started, Max: MaxPerSide, Bots: [2]bool{h.bots[0] != nil, h.bots[1] != nil}}
-	ls.Players = append(ls.Players, LobbyPlayer{ID: 0, Name: "Хост", Side: h.side, Host: true})
+	ls.Players = append(ls.Players, LobbyPlayer{ID: 0, Name: h.hostName(), Side: h.side, Host: true})
 	for _, p := range h.players {
-		ls.Players = append(ls.Players, LobbyPlayer{ID: p.id, Name: fmt.Sprintf("Игрок %d", p.id), Side: p.side})
+		ls.Players = append(ls.Players, LobbyPlayer{ID: p.id, Name: p.name, Side: p.side})
 	}
 	return ls
 }
@@ -410,30 +567,45 @@ func (h *Host) pick(p *player, side int) string {
 		return fmt.Sprintf("За %s уже %d игрока", data.SideNames[side], MaxPerSide)
 	}
 	p.side = side
-	h.note(fmt.Sprintf("Игрок %d выбрал сторону: %s", p.id, data.SideNames[side]))
+	h.note(fmt.Sprintf("%s выбрал сторону: %s", p.name, data.SideNames[side]))
 	return ""
 }
 
+// dropPlayer убирает игрока из партии и закрывает его соединение.
+func (h *Host) dropPlayer(p *player, why string) {
+	h.mu.Lock()
+	for i, q := range h.players {
+		if q == p {
+			h.players = append(h.players[:i], h.players[i+1:]...)
+			break
+		}
+	}
+	h.note(fmt.Sprintf("%s отключился: %s", p.name, why))
+	h.msgs = append(h.msgs, fmt.Sprintf("%s отключился (%s)", p.name, why))
+	h.mu.Unlock()
+	p.k.c.Close()
+	h.broadcastLobby(-1)
+}
+
+// safeApply выполняет приказ под блокировкой хоста (вызывающий её держит); паника в приказе не роняет игру.
+func (h *Host) safeApply(c sim.Command) (e string) {
+	defer crash.Guard("приказ "+c.Kind, func(any) {
+		e = "Внутренняя ошибка при выполнении приказа (отчёт — файл crash_*.txt рядом с игрой)"
+	})
+	return h.w.Apply(c)
+}
+
 func (h *Host) readPlayer(p *player) {
+	// Сбой в обработке сообщений одного игрока отключает его, а не всю партию.
+	defer crash.Guard("netplay.readPlayer", func(any) { h.dropPlayer(p, "внутренняя ошибка хоста") })
 	for {
 		m, err := p.k.recv()
 		if err != nil {
-			h.mu.Lock()
-			for i, q := range h.players {
-				if q == p {
-					h.players = append(h.players[:i], h.players[i+1:]...)
-					break
-				}
-			}
 			why := "соединение закрыто"
 			if err != io.EOF {
 				why = err.Error()
 			}
-			h.note(fmt.Sprintf("Игрок %d отключился: %s", p.id, why))
-			h.msgs = append(h.msgs, fmt.Sprintf("Игрок %d отключился (%s)", p.id, why))
-			h.mu.Unlock()
-			p.k.c.Close()
-			h.broadcastLobby(-1)
+			h.dropPlayer(p, why)
 			return
 		}
 		if m.Pick != nil {
@@ -446,6 +618,10 @@ func (h *Host) readPlayer(p *player) {
 			h.broadcastLobby(-1)
 			continue
 		}
+		if m.Voice != nil {
+			h.handleVoice(p, m.Voice)
+			continue
+		}
 		if m.Cmd != nil {
 			h.mu.Lock()
 			c := *m.Cmd
@@ -455,9 +631,14 @@ func (h *Host) readPlayer(p *player) {
 				e = "Сначала выберите сторону и дождитесь начала игры"
 			case c.Kind == sim.CmdSpeed || c.Kind == sim.CmdPause:
 				e = "Скоростью и паузой управляет хост"
+			case c.Kind == sim.CmdSurrender && h.humans(p.side) > 1:
+				e = SurrenderTeamMsg
 			default:
 				c.Side, c.Player = p.side, p.id
-				e = h.w.Apply(c)
+				if h.cmdHook != nil {
+					h.cmdHook(c)
+				}
+				e = h.safeApply(c)
 			}
 			h.mu.Unlock()
 			if e != "" {
@@ -469,6 +650,9 @@ func (h *Host) readPlayer(p *player) {
 
 // running — идёт ли время: партия началась и у каждой стороны есть живой игрок.
 func (h *Host) running() bool {
+	if h.crashed != "" {
+		return false
+	}
 	if h.sandbox {
 		return true
 	}
@@ -481,6 +665,7 @@ type outView struct {
 }
 
 func (h *Host) loop() {
+	defer crash.Guard("netplay.loop")
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
 	last := time.Now()
@@ -495,27 +680,14 @@ func (h *Host) loop() {
 			if dt > 0.5 {
 				dt = 0.5
 			}
-			h.mu.Lock()
-			if h.running() {
-				h.w.Update(dt)
-				if h.ai != nil && (!h.w.Paused() || h.w.Placement) {
-					h.ai.Tick(h.w)
-				}
-				for _, b := range h.bots {
-					if b != nil && (!h.w.Paused() || h.w.Placement) {
-						b.Tick(h.w)
-					}
-				}
+			outs, ok := h.tick(dt, &sendAcc)
+			if !ok {
+				h.broadcastNotice(h.crashText())
+				return
 			}
-			var outs []outView
-			sendAcc += dt
-			if h.started && sendAcc >= 0.2 {
-				sendAcc = 0
-				outs = h.collectViews()
-			}
-			h.mu.Unlock()
 			for _, o := range outs {
 				go func(o outView) {
+					defer crash.Guard("netplay.send")
 					err := o.p.k.send(&Msg{View: o.v})
 					h.mu.Lock()
 					o.p.sending = false
@@ -531,6 +703,86 @@ func (h *Host) loop() {
 				}(o)
 			}
 		}
+	}
+}
+
+// tick — один шаг цикла хоста под блокировкой: симуляция, ИИ, подготовка представлений для клиентов.
+// false — симуляция упала: она остановлена, партия сохранена аварийно, цикл надо прекращать.
+func (h *Host) tick(dt float64, sendAcc *float64) (outs []outView, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			h.simPanic(r)
+			outs, ok = nil, false
+		}
+	}()
+	if h.tickHook != nil {
+		h.tickHook()
+	}
+	if h.running() {
+		h.w.Update(dt)
+		if h.ai != nil && (!h.w.Paused() || h.w.Placement) {
+			h.ai.Tick(h.w)
+		}
+		for _, b := range h.bots {
+			if b != nil && (!h.w.Paused() || h.w.Placement) {
+				b.Tick(h.w)
+			}
+		}
+	}
+	*sendAcc += dt
+	if h.started && *sendAcc >= 0.2 {
+		*sendAcc = 0
+		outs = h.collectViews()
+	}
+	return outs, true
+}
+
+// simPanic вызывается под блокировкой хоста из recover: пишет отчёт, пытается сохранить партию
+// (состояние после сбоя может быть неполным, поэтому сохранение защищено отдельно) и останавливает симуляцию.
+func (h *Host) simPanic(r any) {
+	report := crash.Report("симуляция (netplay.loop)", r)
+	saved := ""
+	if EmergencyDir != "" {
+		func() {
+			defer func() { recover() }()
+			os.MkdirAll(EmergencyDir, 0o755)
+			p := filepath.Join(EmergencyDir, "crash_"+time.Now().Format("2006-01-02_15-04-05")+".sav")
+			if h.w.Save(p) == nil {
+				saved = p
+			}
+		}()
+	}
+	text := "Симуляция остановлена из-за внутренней ошибки. Отчёт: " + report
+	if saved != "" {
+		text += ". Партия сохранена: " + saved
+	}
+	h.crashed = text
+	func() {
+		defer func() { recover() }()
+		h.note(text)
+	}()
+	go crash.Show("Attrition — внутренняя ошибка", text)
+}
+
+// crashText — сообщение об остановке симуляции (пусто, если она не падала).
+func (h *Host) crashText() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.crashed
+}
+
+// broadcastNotice рассылает всем игрокам текстовое сообщение.
+func (h *Host) broadcastNotice(text string) {
+	h.mu.Lock()
+	var ks []*conn
+	for _, p := range h.players {
+		ks = append(ks, p.k)
+	}
+	h.mu.Unlock()
+	for _, k := range ks {
+		k.send(&Msg{Notice: text})
 	}
 }
 
@@ -562,7 +814,7 @@ func (h *Host) collectViews() []outView {
 				}
 			}
 			// Скоростью и паузой управляет хост: клиент видит их, но не меняет.
-			stripSameLayers(&vv, &p.layers, &p.hasSent)
+			stripSameLayers(&vv, &p.layers)
 			vv.TimeLocked = true
 			vv.MySpeed = vv.Speed
 			vv.Pausing = vv.Paused
@@ -577,6 +829,9 @@ func (h *Host) collectViews() []outView {
 func (h *Host) View() *sim.View {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.crashed != "" {
+		return h.view // состояние после сбоя не пересобираем: показываем последнее целое представление (или ничего)
+	}
 	if h.view != nil && time.Since(h.viewAt) < 90*time.Millisecond && h.view.Side == h.side {
 		return h.view
 	}
@@ -588,14 +843,20 @@ func (h *Host) View() *sim.View {
 // Send — приказ локального игрока.
 func (h *Host) Send(c sim.Command) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.crashed != "" {
+		return
+	}
 	c.Side = h.side
-	e := h.w.Apply(c)
+	e := ""
+	if c.Kind == sim.CmdSurrender && h.humans(h.side) > 1 {
+		e = SurrenderTeamMsg
+	} else {
+		e = h.safeApply(c)
+	}
 	h.view = nil
-	h.mu.Unlock()
 	if e != "" {
-		h.mu.Lock()
 		h.msgs = append(h.msgs, e)
-		h.mu.Unlock()
 	}
 }
 
@@ -625,10 +886,14 @@ func (h *Host) SetSide(s int) {
 
 func (h *Host) IsHost() bool  { return true }
 func (h *Host) Sandbox() bool { return h.sandbox }
+func (h *Host) Lost() bool    { return false }
 
 func (h *Host) Status() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.crashed != "" {
+		return h.crashed
+	}
 	if h.network && h.started {
 		for side := 0; side < 2; side++ {
 			if !h.present(side) {
@@ -721,9 +986,22 @@ type Client struct {
 	closed bool
 	addr   string // адрес хоста для переподключения
 	hash   string
+	lost   bool // переподключение не удалось: связь с хостом потеряна окончательно
 	// lastSide — сторона, за которую играли до обрыва (-1 — не выбирали).
 	lastSide int
+
+	// Исходящие сообщения уходят одним потоком-отправителем, чтобы приказы доходили до хоста строго по порядку.
+	out  chan *Msg // приказы и выбор стороны
+	bulk chan *Msg // крупные куски (голосовые комментарии): уходят, когда очередь приказов пуста
+	done chan struct{}
+	once sync.Once
 }
+
+// Размеры очередей исходящих сообщений клиента.
+const (
+	outQueue  = 1024
+	bulkQueue = 4
+)
 
 // keepAlive включает TCP keep-alive: обрыв связи замечается за десятки секунд, а не часы.
 func keepAlive(c net.Conn) {
@@ -741,7 +1019,7 @@ func handshake(addr, dataHash string) (*conn, int, error) {
 	}
 	keepAlive(c)
 	k := newConn(c)
-	if err := k.send(&Msg{Hello: &Hello{Version: Version, DataHash: dataHash}}); err != nil {
+	if err := k.send(&Msg{Hello: &Hello{Version: Version, DataHash: dataHash, Name: CleanName(PlayerName)}}); err != nil {
 		c.Close()
 		return nil, 0, err
 	}
@@ -772,18 +1050,75 @@ func Connect(addr string, dataHash string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	cl := &Client{k: k, id: id, status: "Лобби", addr: addr, hash: dataHash, lastSide: -1}
+	cl := &Client{k: k, id: id, status: StatusLobby, addr: addr, hash: dataHash, lastSide: -1,
+		out: make(chan *Msg, outQueue), bulk: make(chan *Msg, bulkQueue), done: make(chan struct{})}
 	go cl.read()
+	go cl.sender()
 	return cl, nil
 }
 
-// Попытки переподключения после обрыва связи.
-const (
+// sender — единственный поток, пишущий в соединение клиента: сообщения уходят в порядке постановки в очередь,
+// приказы обгоняют крупные куски.
+func (cl *Client) sender() {
+	defer crash.Guard("netplay.client.sender")
+	for {
+		var m *Msg
+		select {
+		case m = <-cl.out:
+		default:
+			select {
+			case m = <-cl.out:
+			case m = <-cl.bulk:
+			case <-cl.done:
+				return
+			}
+		}
+		cl.mu.Lock()
+		k := cl.k
+		cl.mu.Unlock()
+		if err := k.send(m); err != nil {
+			cl.sendFailed(m, err)
+		}
+	}
+}
+
+// sendFailed сообщает игроку, что сообщение не ушло (если клиент не закрыт нарочно).
+func (cl *Client) sendFailed(m *Msg, err error) {
+	what := "Не удалось отправить приказ: "
+	switch {
+	case m.Voice != nil:
+		what = "Не удалось отправить комментарий: "
+	case m.Pick != nil:
+		what = "Не удалось выбрать сторону: "
+	}
+	cl.mu.Lock()
+	if !cl.closed {
+		cl.msgs = append(cl.msgs, what+err.Error())
+	}
+	cl.mu.Unlock()
+}
+
+// enqueue ставит сообщение в очередь отправки; если очередь переполнена (хост не отвечает), сообщение отбрасывается.
+func (cl *Client) enqueue(m *Msg) {
+	select {
+	case cl.out <- m:
+	default:
+		cl.mu.Lock()
+		cl.msgs = append(cl.msgs, "Связь с хостом перегружена: приказ отброшен")
+		cl.mu.Unlock()
+	}
+}
+
+// Попытки переподключения после обрыва связи (переменные — чтобы тесты не ждали по 10 секунд).
+var (
 	reconnectTries = 5
 	reconnectPause = 2 * time.Second
 )
 
 func (cl *Client) read() {
+	defer crash.Guard("netplay.client.read", func(any) {
+		cl.setStatus("Внутренняя ошибка клиента: связь с хостом прервана")
+	})
 	for {
 		cl.mu.Lock()
 		k := cl.k
@@ -853,7 +1188,7 @@ func (cl *Client) reconnect(cause error) bool {
 		why = "хост закрыл соединение"
 	}
 	if addr == "" {
-		cl.setStatus(capFirst(why))
+		cl.giveUp(capFirst(why))
 		return false
 	}
 	for n := 1; n <= reconnectTries; n++ {
@@ -880,18 +1215,32 @@ func (cl *Client) reconnect(cause error) bool {
 		cl.msgs = append(cl.msgs, "Связь восстановлена")
 		cl.mu.Unlock()
 		if side >= 0 {
-			go k.send(&Msg{Pick: &Pick{Side: side}})
+			cl.enqueue(&Msg{Pick: &Pick{Side: side}})
 		}
 		return true
 	}
-	cl.setStatus(capFirst(why))
+	cl.giveUp(capFirst(why))
 	return false
+}
+
+// giveUp фиксирует окончательную потерю связи с хостом.
+func (cl *Client) giveUp(why string) {
+	cl.mu.Lock()
+	cl.status, cl.lost = why, true
+	cl.mu.Unlock()
 }
 
 func (cl *Client) setStatus(s string) {
 	cl.mu.Lock()
 	cl.status = s
 	cl.mu.Unlock()
+}
+
+// Lost — связь с хостом потеряна окончательно (все попытки переподключения исчерпаны).
+func (cl *Client) Lost() bool {
+	cl.mu.Lock()
+	defer cl.mu.Unlock()
+	return cl.lost
 }
 
 func capFirst(s string) string {
@@ -913,16 +1262,7 @@ func (cl *Client) Send(c sim.Command) {
 		return
 	}
 	c.Side = cl.Side()
-	cl.mu.Lock()
-	k := cl.k
-	cl.mu.Unlock()
-	go func() {
-		if err := k.send(&Msg{Cmd: &c}); err != nil {
-			cl.mu.Lock()
-			cl.msgs = append(cl.msgs, "Не удалось отправить приказ: "+err.Error())
-			cl.mu.Unlock()
-		}
-	}()
+	cl.enqueue(&Msg{Cmd: &c})
 }
 
 func (cl *Client) Messages() []string {
@@ -951,10 +1291,7 @@ func (cl *Client) Lobby() *LobbyState {
 
 // PickSide просит хост перевести игрока на сторону side.
 func (cl *Client) PickSide(side int) {
-	cl.mu.Lock()
-	k := cl.k
-	cl.mu.Unlock()
-	go k.send(&Msg{Pick: &Pick{Side: side}})
+	cl.enqueue(&Msg{Pick: &Pick{Side: side}})
 }
 
 func (cl *Client) StartGame()    {}
@@ -977,6 +1314,7 @@ func (cl *Client) Close() {
 	cl.closed = true
 	k := cl.k
 	cl.mu.Unlock()
+	cl.once.Do(func() { close(cl.done) })
 	k.c.Close()
 }
 
@@ -1001,17 +1339,35 @@ func (h *Host) Advance(minutes float64, f func(w *sim.World)) {
 	h.view = nil
 }
 
+// layerMemo — что из слоёв карты уже отправлено игроку: контрольные суммы и сами срезы.
+type layerMemo struct {
+	sums [4]uint32
+	ptrs [4]*uint8 // начало отправленного среза: симуляция не меняет опубликованные слои, тот же срез — тот же слой
+	sent bool
+}
+
 // stripSameLayers убирает из представления слои карты, не изменившиеся с прошлой отправки этому игроку.
-func stripSameLayers(v *sim.View, last *[4]uint32, hasSent *bool) {
-	sums := [4]uint32{crc32.ChecksumIEEE(v.Owner), crc32.ChecksumIEEE(v.Fog), crc32.ChecksumIEEE(v.Fort), crc32.ChecksumIEEE(v.Pressure)}
-	if *hasSent {
-		layers := [4]*[]uint8{&v.Owner, &v.Fog, &v.Fort, &v.Pressure}
-		for i := range layers {
-			if sums[i] == last[i] {
-				v.SameLayers |= 1 << i
-				*layers[i] = nil
-			}
+// Симуляция отдаёт прежний срез, если слой не менялся, — тогда хватает сравнения указателей, без CRC.
+func stripSameLayers(v *sim.View, m *layerMemo) {
+	layers := [4]*[]uint8{&v.Owner, &v.Fog, &v.Fort, &v.Pressure}
+	for i, l := range layers {
+		var p *uint8
+		if len(*l) > 0 {
+			p = &(*l)[0]
+		}
+		same := false
+		if m.sent && p != nil && p == m.ptrs[i] {
+			same = true
+		} else {
+			sum := crc32.ChecksumIEEE(*l)
+			same = m.sent && sum == m.sums[i]
+			m.sums[i] = sum
+		}
+		m.ptrs[i] = p
+		if same {
+			v.SameLayers |= 1 << i
+			*l = nil
 		}
 	}
-	*last, *hasSent = sums, true
+	m.sent = true
 }

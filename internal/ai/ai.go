@@ -17,7 +17,8 @@ import (
 // AI управляет одной стороной.
 type AI struct {
 	side int
-	cfg  data.AISide
+	cfg  data.AISide // рабочие настройки (с учётом директивы командующего)
+	base data.AISide // исходные настройки из ai.json
 	cat  *data.Catalog
 	rng  *rand.Rand
 
@@ -31,6 +32,7 @@ type AI struct {
 	ordersDone map[string]bool    // разовые позиции госзаказа уже заказаны
 	lastHit    map[uint32]float64 // контакт → когда по нему били
 	lastMove   map[uint32]float64 // юнит → когда его переставляли
+	propRetry  float64            // не слать приказ о пропаганде раньше этого времени (после отказа)
 	lastRecon  map[uint32]float64 // контакт → когда над ним летал разведчик
 	repairOff  map[uint32]bool    // здания, у которых ИИ отключил ремонт
 	buildAt    int                // счётчик опорных точек для стройки
@@ -54,16 +56,30 @@ type AI struct {
 	nowT        float64             // игровое время текущего решения
 	lastLaunch  map[string]float64  // боеприпас → когда его запускали в последний раз
 	mReach      map[string]*reachStat
-	zeroHits    map[uint32]int // цель → сколько залпов подряд не долетело ни одного
-	reconFailAt float64        // когда штраф обновляли
+	zeroHits    map[uint32]int        // цель → сколько залпов подряд не долетело ни одного
+	reconFailAt float64               // когда штраф обновляли
+	brokeSince  float64               // с какого времени казна ниже резерва (-1 — не бедствуем)
+	histAt      float64               // когда последний раз снимали итоги боёв
+	netHist     [sim.NumDir][]float64 // тайлов +/− за последние часы
+	lossHist    [sim.NumDir][]float64 // наши потери людей за последние часы
+	lastLoss    [sim.NumDir]float64   // накопленные потери на прошлом снимке
+	moraleHist  []float64             // мораль по часам
+	assess      [sim.NumDir]int       // оценка направлений (assessLosing…assessWinning)
+	failed      []string              // отказы приказов командующего с прошлого решения (идут в промпт)
 }
 
 // New создаёт ИИ для стороны side. Если для стороны нет настроек, ИИ бездействует.
 func New(cat *data.Catalog, side int) *AI {
+	return NewWithConfig(cat, side, cat.AI.Sides[data.SideKeys[side]], int64(7919+side))
+}
+
+// NewWithConfig создаёт ИИ с заданными настройками и зерном случайных чисел (для обучения и воспроизводимых партий).
+func NewWithConfig(cat *data.Catalog, side int, cfg data.AISide, seed int64) *AI {
 	return &AI{
-		side: side, cfg: cat.AI.Sides[data.SideKeys[side]], cat: cat,
-		rng:  rand.New(rand.NewSource(int64(7919 + side))),
-		next: map[string]float64{}, ordersDone: map[string]bool{},
+		side: side, cfg: cfg, base: cfg, cat: cat,
+		rng:        rand.New(rand.NewSource(seed)),
+		brokeSince: -1,
+		next:       map[string]float64{}, ordersDone: map[string]bool{},
 		holdSince: map[uint32]float64{}, lastLaunch: map[string]float64{}, mReach: map[string]*reachStat{}, zeroHits: map[uint32]int{}, lastHit: map[uint32]float64{}, lastMove: map[uint32]float64{}, lastRecon: map[uint32]float64{}, repairOff: map[uint32]bool{},
 	}
 }
@@ -100,11 +116,17 @@ func (a *AI) Tick(w *sim.World) {
 	v := w.BuildView(a.side, 0)
 	a.nowT = now
 	a.readEvents(v)
+	a.sampleFront(w, v)
+	pn := a.pressureByDir(w, v)
+	for d := 0; d < sim.NumDir; d++ {
+		a.assess[d], _ = a.dirAssess(v, d, pn[d])
+	}
 	a.economy(w, v)
 	a.front(w, v)
 	a.defense(w, v)
 	if v.War {
 		a.strikes(w, v)
+		a.palantir(w, v)
 	}
 }
 
@@ -278,4 +300,16 @@ func (a *AI) hopelessSalvo(id string) float64 {
 		base = 24
 	}
 	return base * math.Pow(2, math.Min(3, float64(a.failStreak(id)/2)))
+}
+
+// noteFail запоминает отказ приказа командующего, чтобы сообщить о нём в следующем запросе.
+func (a *AI) noteFail(text string) {
+	for _, f := range a.failed {
+		if f == text {
+			return
+		}
+	}
+	if len(a.failed) < 8 {
+		a.failed = append(a.failed, text)
+	}
 }

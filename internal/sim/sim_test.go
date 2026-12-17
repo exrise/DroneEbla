@@ -195,6 +195,11 @@ func TestFogFilter(t *testing.T) {
 			t.Fatal("в представлении чужое здание")
 		}
 	}
+	// Итоговые счётчики противника открываются только после конца партии.
+	w.Sides[data.RU].Stats = Stats{UnitsKilled: 5, BuildingsDown: 2, LostMen: 9}
+	if v := w.BuildView(data.UA, 0); v.Final != nil || v.Stats.UnitsKilled != 0 || v.Stats.BuildingsDown != 0 || v.Stats.LostMen != 0 {
+		t.Fatalf("счётчики противника видны во время партии: %+v %+v", v.Stats, v.Final)
+	}
 	// Мобильные юниты РФ в глубине не должны быть известны.
 	for _, c := range v.Contacts {
 		if c.Kind == 1 {
@@ -711,9 +716,9 @@ func TestMoraleDiminishingReturns(t *testing.T) {
 func TestKeyHitMoraleOnce(t *testing.T) {
 	w := newTestWorld(t)
 	run(w, w.PrepEnd+1)
-	tgt := findBuilding(w, "Ж/д узел Киев")
+	tgt := findBuilding(w, "Трипольская ТЭС")
 	if tgt == nil || tgt.Side != data.UA {
-		t.Fatal("нет ж/д узла Киев у Украины")
+		t.Fatal("нет Трипольской ТЭС у Украины")
 	}
 	m := *w.cat.MunitionByID["kalibr"]
 	m.Accuracy, m.Damage = 1, 100000
@@ -938,6 +943,26 @@ func TestFighterIntercept(t *testing.T) {
 	}
 	if af.Busy != 0 {
 		t.Fatalf("канал перехвата не освободился: %d", af.Busy)
+	}
+	// Выстрел для отрисовки: был заведён, завершился попаданием и через время показа исчезает.
+	if len(w.Shots) != 1 || !w.Shots[0].Done || !w.Shots[0].Hit || w.Shots[0].Kind != ShotFighter {
+		t.Fatalf("ждали один завершённый выстрел-попадание истребителя, а %+v", w.Shots)
+	}
+	if v := w.BuildView(data.UA, 0); len(v.Shots) != 1 || !v.Shots[0].FromKnown {
+		t.Fatalf("свой перехват должен быть в представлении с известной пусковой: %+v", v.Shots)
+	}
+	if v := w.BuildView(data.RU, 0); len(v.Shots) != 1 || v.Shots[0].FromKnown && w.Sides[data.RU].Known[af.ID] == nil {
+		t.Fatalf("чужой перехват не должен выдавать пусковую, пока она неизвестна: %+v", v.Shots)
+	}
+	// Чужой перехват вне зоны наших РЛС и ПВО и с неизвестной пусковой не виден вовсе.
+	delete(w.Sides[data.RU].Known, af.ID)
+	w.Shots[0].LX, w.Shots[0].LY = -5000, -5000
+	if v := w.BuildView(data.RU, 0); len(v.Shots) != 0 {
+		t.Fatalf("чужой перехват вне зоны наших средств обнаружения должен быть скрыт: %+v", v.Shots)
+	}
+	w.ageShots(w.cat.Rules.ShotLingerMin + 1)
+	if len(w.Shots) != 0 {
+		t.Fatalf("завершённый выстрел не удалён: %+v", w.Shots)
 	}
 
 	// Аэродром в зоне вражеской ПВО не взлетает.
@@ -2154,11 +2179,14 @@ func TestFireMode(t *testing.T) {
 		t.Fatal("режим 2 — только баллистика")
 	}
 	var ad *Unit
-	for _, u := range w.Units {
-		if u.Side == data.UA && w.cat.UnitByID[u.Type].Kind == "ad" {
+	for _, u := range w.unitsByID() { // режим «только баллистика» доступен лишь комплексам, способным её сбивать
+		if ut := w.cat.UnitByID[u.Type]; u.Side == data.UA && ut.Kind == "ad" && ut.PkHigh > 0 {
 			ad = u
 			break
 		}
+	}
+	if ad == nil {
+		t.Fatal("нет комплекса ПВО, способного сбивать баллистику")
 	}
 	if e := w.Apply(Command{Kind: CmdFireMode, Side: data.UA, ID: ad.ID, Int: 2}); e != "" || ad.Fire != 2 {
 		t.Fatalf("команда режима огня: %q, режим %d", e, ad.Fire)
@@ -2416,6 +2444,18 @@ func TestPalantirSubscriptionPause(t *testing.T) {
 	w := newTestWorld(t)
 	ua := w.Sides[data.UA]
 	ua.PalSub = true
+	ua.Res[data.ResMoney] = 100
+	w.palantirCost(data.UA, 1)
+	if ua.Res[data.ResMoney] != 100 {
+		t.Fatal("до войны и без ЦОД плата за «Палантир» не должна списываться")
+	}
+	w.Time = w.PrepEnd
+	w.palantirCost(data.UA, 1)
+	if ua.Res[data.ResMoney] != 100 {
+		t.Fatal("без работающего ЦОД плата за «Палантир» не должна списываться")
+	}
+	kx, ky := w.m.Project(30.52, 50.45)
+	w.addBuilding("data_center", data.UA, kx, ky, 1)
 	ua.Res[data.ResMoney] = 0
 	w.palantirCost(data.UA, 1)
 	if !ua.PalPaused || !ua.PalSub {
@@ -2573,9 +2613,13 @@ func TestStorage(t *testing.T) {
 		t.Fatalf("у России должны быть нефтебазы: вместимость топлива %.0f", capFuel)
 	}
 	ru.Res[data.ResFuel] = capFuel * 3
+	m0 := ru.Res[data.ResMoney]
 	run(w, 5)
 	if ru.Res[data.ResFuel] > capFuel*1.01 {
 		t.Fatalf("топливо %.0f выше вместимости %.0f", ru.Res[data.ResFuel], capFuel)
+	}
+	if ru.SurplusSold <= 0 || ru.Res[data.ResMoney] <= m0 {
+		t.Fatalf("перелив топлива должен продаваться: выручка %.2f, деньги %.1f→%.1f", ru.SurplusSold, m0, ru.Res[data.ResMoney])
 	}
 	// закупка электроники, которая не поместится, отклоняется
 	ru.Researched["ru_parallel_import"] = true
@@ -2601,7 +2645,7 @@ func TestStorage(t *testing.T) {
 	run(w, 1)
 	used := w.ArsenalUsed(data.RU)
 	for _, b := range w.Buildings {
-		if b.Side == data.RU && b.Type == "arsenal" {
+		if b.Side == data.RU && b.Type == "strategic_depot" {
 			b.HP = 0
 		}
 	}
@@ -2735,4 +2779,354 @@ func TestIndustryTechEffects(t *testing.T) {
 		t.Fatalf("цена импорта %.1f → %.1f, ждали −5%%", price0, p)
 	}
 	_ = ru
+}
+
+// У Украины на Донбассе не меньше четырёх единиц снабжения: два попадания по узлам не должны обнулять направление.
+func TestDonbasSupplyNodes(t *testing.T) {
+	w := newTestWorld(t)
+	sum := 0.0
+	for _, b := range w.Buildings {
+		if b.Side != data.UA {
+			continue
+		}
+		bt := w.cat.BuildingByID[b.Type]
+		if bt.Supply <= 0 || b.Built < 1 {
+			continue
+		}
+		d := b.Dir
+		if d < 0 {
+			d = w.PointDir(b.X, b.Y)
+		}
+		if d == 2 {
+			sum += bt.Supply
+		}
+	}
+	if sum < 4.4-1e-9 {
+		t.Fatalf("снабжение Украины на Донбассе %.1f, нужно не меньше 4.4", sum)
+	}
+	if w.cat.Rules.SupplyMin < 0.4 {
+		t.Fatalf("пол снабжения %.2f", w.cat.Rules.SupplyMin)
+	}
+}
+
+// Держать запас можно только для ракет, которые сторона производит: Patriot приходит лишь помощью.
+func TestKeepStockNeedsProduction(t *testing.T) {
+	w := newTestWorld(t)
+	if e := w.Apply(Command{Kind: CmdKeepStock, Side: data.UA, Item: "m_pac3", Int: 1}); e == "" || w.Sides[data.UA].KeepStock["m_pac3"] {
+		t.Fatalf("автозаказ Patriot без производства должен отказывать: %q", e)
+	}
+	if e := w.Apply(Command{Kind: CmdKeepStock, Side: data.UA, Item: "m_pac3", Int: 0}); e != "" {
+		t.Fatalf("выключить автозаказ можно всегда: %q", e)
+	}
+	if h := w.restockHint(data.UA, "m_pac3"); !strings.Contains(h, "помощи") {
+		t.Fatalf("подсказка для Patriot: %q", h)
+	}
+	if e := w.Apply(Command{Kind: CmdKeepStock, Side: data.RU, Item: "m_48n6", Int: 1}); e != "" {
+		t.Fatalf("автозаказ производимых ЗУР: %q", e)
+	}
+}
+
+// Агенты до войны не работают, поэтому и плату за них не берут.
+func TestAgentFundNoChargeInPrep(t *testing.T) {
+	w := newTestWorld(t)
+	ua := w.Sides[data.UA]
+	ua.AgentFund = true
+	ua.ResFund = 0
+	ua.Res[data.ResMoney] = 100
+	w.agentsCost(data.UA, 1)
+	if ua.Res[data.ResMoney] != 100 {
+		t.Fatalf("в подготовке за агентов списано %.1f", 100-ua.Res[data.ResMoney])
+	}
+	w.Time = w.PrepEnd
+	w.agentsCost(data.UA, 1)
+	if ua.Res[data.ResMoney] >= 100 {
+		t.Fatal("в войну плата за агентов должна списываться")
+	}
+}
+
+// НПЗ без своего нефтепромысла в радиусе не строится: он бы ничего не выпускал.
+func TestRefineryNeedsOilfield(t *testing.T) {
+	w := newTestWorld(t)
+	var ref *Building
+	for _, b := range w.buildingsByID() {
+		if b.Side == data.UA && b.Type == "refinery" {
+			ref = b
+			break
+		}
+	}
+	if ref == nil {
+		t.Skip("у Украины нет НПЗ на старте")
+	}
+	w.Sides[data.UA].Res = data.Res{1e6, 1e6, 1e6, 1e6, 1e6}
+	for id, b := range w.Buildings {
+		if b.Side == data.UA && b.Type == "oilfield" {
+			delete(w.Buildings, id)
+		}
+	}
+	if e := w.CanBuild(data.UA, "refinery", ref.X+3, ref.Y+3); !strings.Contains(e, "Нефтепромысел") && !strings.Contains(e, "нефтепромысел") {
+		t.Fatalf("НПЗ без нефтепромысла: %q", e)
+	}
+}
+
+// Режим «Баллистика» недоступен комплексам, которые не бьют высокие цели.
+func TestFireModeBallisticNeedsPkHigh(t *testing.T) {
+	w := newTestWorld(t)
+	x, y := w.m.Project(30.52, 50.45)
+	osa := w.addUnit("osa", data.UA, x, y)
+	if e := w.Apply(Command{Kind: CmdFireMode, Side: data.UA, ID: osa.ID, Int: 2}); e == "" || osa.Fire == 2 {
+		t.Fatalf("Оса в режиме «Баллистика»: %q", e)
+	}
+	s300 := w.addUnit("s300ps", data.UA, x, y)
+	if e := w.Apply(Command{Kind: CmdFireMode, Side: data.UA, ID: s300.ID, Int: 2}); e != "" || s300.Fire != 2 {
+		t.Fatalf("С-300 в режиме «Баллистика»: %q", e)
+	}
+}
+
+// Главный удар ставится только у линии фронта.
+func TestMainEffortNearFront(t *testing.T) {
+	w := newTestWorld(t)
+	lx, ly := w.m.Project(24.03, 49.84) // Львов
+	if e := w.Apply(Command{Kind: CmdMainEffort, Side: data.UA, Int: 1, X: lx, Y: ly}); e == "" || w.Sides[data.UA].HasMain {
+		t.Fatalf("главный удар в глубоком тылу принят: %q", e)
+	}
+	f := w.frontT[data.UA][0]
+	fx, fy := w.m.TileCenter(f%w.m.W, f/w.m.W)
+	if e := w.Apply(Command{Kind: CmdMainEffort, Side: data.UA, Int: 1, X: fx, Y: fy}); e != "" || !w.Sides[data.UA].HasMain {
+		t.Fatalf("главный удар у фронта: %q", e)
+	}
+}
+
+// Закупка боеприпасов учитывает место в арсенале, как и госзаказ.
+func TestImportRespectsArsenal(t *testing.T) {
+	w := newTestWorld(t)
+	ua := w.Sides[data.UA]
+	run(w, 1)
+	ua.Res[data.ResMoney] = 1e6
+	ua.StorageCap["arsenal"] = w.ArsenalUsed(data.UA)
+	if e := w.Apply(Command{Kind: CmdImport, Side: data.UA, Item: "ua_imp_tb2", Count: 1}); !strings.Contains(e, "Арсенал") {
+		t.Fatalf("TB2 при полном арсенале: %q", e)
+	}
+	ua.StorageCap["arsenal"] = w.ArsenalUsed(data.UA) + 1000
+	if e := w.Apply(Command{Kind: CmdImport, Side: data.UA, Item: "ua_imp_tb2", Count: 1}); e != "" {
+		t.Fatalf("TB2 при свободном арсенале: %q", e)
+	}
+}
+
+// Без тактической авиации аэродром не пускает Кинжал.
+func TestTacticalStrikeNeedsAircraft(t *testing.T) {
+	w := newTestWorld(t)
+	w.Time = w.PrepEnd
+	ru := w.Sides[data.RU]
+	ru.Stocks["kinzhal"] = 5
+	var af *Building
+	for _, b := range w.buildingsByID() {
+		if b.Side == data.RU && b.Type == "airfield" {
+			af = b
+			break
+		}
+	}
+	if af == nil {
+		t.Skip("у России нет аэродрома")
+	}
+	af.Budget = 10
+	af.Aircraft["tactical"] = 0
+	tx, ty := w.m.Project(36.23, 49.99) // Харьков
+	e := w.ValidateStrike(data.RU, StrikePlan{Source: af.ID, Munition: "kinzhal", Count: 1, Target: Pt{tx, ty}})
+	if !strings.Contains(e, "авиации") {
+		t.Fatalf("Кинжал без самолётов: %q", e)
+	}
+}
+
+// Помощь, как и импорт, ждёт, пока пункты въезда снова принимают грузы.
+func TestAidWaitsForLogistics(t *testing.T) {
+	w := newTestWorld(t)
+	ua := w.Sides[data.UA]
+	for _, b := range w.Buildings {
+		if b.Side == data.UA && b.Type == "rail_hub" {
+			b.HP = 0
+		}
+	}
+	for r := range w.m.Regions {
+		ua.RegionPower[r] = 0
+	}
+	if k := w.importLogistics(data.UA); k >= importBlockK {
+		t.Skipf("не удалось перекрыть логистику: %.2f", k)
+	}
+	before := ua.Stocks["m_pac3"]
+	w.grantAid(data.UA, data.AidPackage{ID: "test", Name: "Тест", Items: map[string]float64{"m_pac3": 40}}, "")
+	if ua.Stocks["m_pac3"] != before {
+		t.Fatal("помощь пришла в обход заблокированных пунктов въезда")
+	}
+	held := 0
+	for _, d := range ua.Deliveries {
+		if d.Item == "m_pac3" && d.Held {
+			held++
+		}
+	}
+	if held != 1 {
+		t.Fatalf("задержанных поставок помощи %d", held)
+	}
+}
+
+// Укрепление сообщает, сколько тайлов пропущено и почему.
+func TestFortReportsSkipped(t *testing.T) {
+	w := newTestWorld(t)
+	ua := w.Sides[data.UA]
+	ua.Res = data.Res{1e6, 1e6, 1e6, 1e6, 1e6}
+	f := w.frontT[data.UA][0]
+	fx, fy := w.m.TileCenter(f%w.m.W, f/w.m.W)
+	mx, my := w.m.Project(37.6, 55.75) // Москва — не своя суша
+	n := len(ua.Events)
+	if e := w.Apply(Command{Kind: CmdFort, Side: data.UA, Pts: []Pt{{fx, fy}, {mx, my}}}); e != "" {
+		t.Fatal(e)
+	}
+	found := false
+	for _, j := range ua.Events[n:] {
+		if strings.Contains(j.Text, "пропущены") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("нет отчёта о пропущенных тайлах")
+	}
+}
+
+// Скрытые склады неуничтожимы: после разрушения всех видимых складов вместимость не падает ниже скрытой, а запас в её
+// пределах не пропадает; сгорает (а не продаётся) только то, что не влезло из-за удара.
+func TestHiddenStorageAndStrikeBurn(t *testing.T) {
+	w := newTestWorld(t)
+	run(w, w.PrepEnd+1)
+	ru := w.Sides[data.RU]
+	hidden := w.cat.Sides[data.RU].HiddenStorage
+	if hidden["fuel"] <= 0 {
+		t.Fatal("у России должны быть скрытые склады")
+	}
+	ru.Res[data.ResFuel] = ru.StorageCap["fuel"]
+	ru.StorageCapSeen["fuel"] = ru.StorageCap["fuel"]
+	for _, b := range w.Buildings {
+		if b.Side == data.RU && b.Type == "strategic_depot" {
+			b.HP = 0
+		}
+	}
+	ru.StorageCap = w.storageCaps(data.RU)
+	sold0 := ru.SurplusSold
+	w.clampStorage(data.RU)
+	if got := ru.StorageCap["fuel"]; got < hidden["fuel"]-1 {
+		t.Fatalf("вместимость %.0f ниже скрытой %.0f", got, hidden["fuel"])
+	}
+	if got := ru.Res[data.ResFuel]; got < hidden["fuel"]-1 {
+		t.Fatalf("запас %.0f упал ниже скрытой вместимости %.0f", got, hidden["fuel"])
+	}
+	if ru.SurplusSold != sold0 {
+		t.Fatalf("удар по складам не должен приносить деньги от продажи: +%.2f", ru.SurplusSold-sold0)
+	}
+}
+
+// Курс автопродажи ниже самой дешёвой закупки того же ресурса: иначе автоимпорт плюс продажа печатали бы деньги.
+func TestSellRateBelowImportPrice(t *testing.T) {
+	w := newTestWorld(t)
+	for s := 0; s < 2; s++ {
+		for _, im := range w.cat.Sides[s].Imports {
+			if len(im.Item) <= 4 || im.Item[:4] != "res:" || im.Amount <= 0 {
+				continue
+			}
+			key := im.Item[4:]
+			if rate, ok := w.cat.Rules.SellRate[key]; ok && rate >= im.Money/im.Amount {
+				t.Errorf("%s: курс продажи %s %.3f не ниже цены закупки %.3f", w.cat.Sides[s].Name, key, rate, im.Money/im.Amount)
+			}
+		}
+	}
+}
+
+// Когда цель сбита одним перехватчиком, остальные выстрелы по ней закрываются как промах и не летят в пустоту.
+func TestCloseShotsAtDownedTarget(t *testing.T) {
+	w := &World{Shots: []Shot{{ID: 1, Proj: 7}, {ID: 2, Proj: 7}, {ID: 3, Proj: 8}, {ID: 4, Proj: 7, Done: true, Hit: true}}}
+	w.cat = &data.Catalog{}
+	w.closeShotsAt(7, 5, 6)
+	if !w.Shots[0].Done || w.Shots[0].Hit || !w.Shots[1].Done || w.Shots[1].Hit || w.Shots[1].LX != 5 {
+		t.Fatalf("выстрелы по сбитой цели не закрыты: %+v", w.Shots)
+	}
+	if w.Shots[2].Done {
+		t.Fatal("выстрел по другой цели не трогаем")
+	}
+	if !w.Shots[3].Hit {
+		t.Fatal("состоявшееся попадание не меняется")
+	}
+}
+
+func TestFlowIdleShortFrontReserve(t *testing.T) {
+	w := newTestWorld(t)
+	sd := w.Sides[data.UA]
+	for d := range sd.Dirs {
+		sd.Dirs[d] = Direction{}
+	}
+	sd.Dirs[0].Men, sd.Dirs[1].Men, sd.Dirs[2].Men = 100, 100, 100
+	sd.Dirs[3].Men = 500 // Крым: 2 тайла, много людей
+	cnt := [NumDir]int{40, 40, 40, 2}
+	donbass := sd.Dirs[2].Men
+	for i := 0; i < 20; i++ {
+		w.flowIdle(data.UA, cnt, 60)
+	}
+	if sd.Dirs[3].Reserve[0] < 100 {
+		t.Fatalf("излишек узкого фронта должен копиться в резерве, резерв %.1f", sd.Dirs[3].Reserve[0])
+	}
+	if sd.Dirs[2].Men != donbass {
+		t.Fatalf("сосед не должен получать излишек: было %.1f, стало %.1f", donbass, sd.Dirs[2].Men)
+	}
+	total := sd.Dirs[3].Men + sd.Dirs[3].Reserve[0]
+	if total < 499.9 || total > 500.1 {
+		t.Fatalf("люди не должны пропадать: %.2f", total)
+	}
+	// Фронт расширился: резерв возвращается в пул.
+	cnt[3] = 30
+	for i := 0; i < 60; i++ {
+		w.flowIdle(data.UA, cnt, 60)
+	}
+	if sd.Dirs[3].Reserve[0] > 1 || sd.Dirs[3].Men < 400 {
+		t.Fatalf("резерв должен вернуться в бой: пул %.1f, резерв %.1f", sd.Dirs[3].Men, sd.Dirs[3].Reserve[0])
+	}
+	// Направление без фронта отдаёт соседям и пул, и резерв.
+	sd.Dirs[3].Reserve[0] = 50
+	cnt[3] = 0
+	for i := 0; i < 80; i++ {
+		w.flowIdle(data.UA, cnt, 60)
+	}
+	if sd.Dirs[3].Men > 1 || sd.Dirs[3].Reserve[0] > 1 {
+		t.Fatalf("без фронта силы должны уйти: пул %.1f, резерв %.1f", sd.Dirs[3].Men, sd.Dirs[3].Reserve[0])
+	}
+}
+
+// Юнит, оказавшийся на тайле противника (линия фронта ушла, пока он ехал), отходит; маршрут в потерянную точку отменяется.
+func TestUnitOnEnemyTileRetreatsAndRouteStops(t *testing.T) {
+	w := newTestWorld(t)
+	tile := -1
+	for i, o := range w.Owner {
+		if o == uint8(data.UA+1) && w.m.Terrain[i] == 1 && w.m.Country[i] == 1 {
+			ok := true
+			w.neighbors4(i, func(j int) { ok = ok && w.Owner[j] == o })
+			if ok {
+				tile = i
+				break
+			}
+		}
+	}
+	if tile < 0 {
+		t.Skip("нет внутреннего тайла")
+	}
+	cx, cy := w.m.TileCenter(tile%w.m.W, tile/w.m.W)
+	u := w.addUnit("osa", data.UA, cx, cy)
+	w.Owner[tile] = uint8(data.RU + 1)
+	w.units(1)
+	if _, ok := w.Units[u.ID]; ok && w.OwnerSide(w.tileOf(u.X, u.Y)) != data.UA {
+		t.Fatal("юнит на тайле противника должен отойти на свою землю")
+	}
+	// Цель маршрута стала чужой: путь снимается, юнит стоит на своей земле.
+	u2 := w.addUnit("osa", data.UA, cx, cy)
+	w.Owner[tile] = uint8(data.UA + 1)
+	u2.State, u2.Path = UnitMoving, []Pt{{X: cx + 1, Y: cy}}
+	w.Owner[tile] = uint8(data.RU + 1)
+	w.units(1)
+	if got, ok := w.Units[u2.ID]; ok && len(got.Path) > 0 && w.OwnerSide(w.tileOf(got.X, got.Y)) != data.UA {
+		t.Fatal("юнит не должен продолжать марш по чужой земле")
+	}
 }

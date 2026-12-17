@@ -7,6 +7,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/exrise/droneebla/internal/crash"
 )
 
 // Поиск игр в локальной сети и в Radmin VPN: хост каждые полторы секунды рассылает
@@ -70,6 +72,7 @@ func (h *Host) startAnnounce() {
 	}
 	port := h.ln.Addr().(*net.TCPAddr).Port
 	go func() {
+		defer crash.Guard("netplay.announce")
 		c, err := net.ListenUDP("udp4", &net.UDPAddr{})
 		if err != nil {
 			return
@@ -78,8 +81,12 @@ func (h *Host) startAnnounce() {
 		t := time.NewTicker(1500 * time.Millisecond)
 		defer t.Stop()
 		for {
+			label := name
+			if pn := CleanName(PlayerName); pn != "" {
+				label = pn + " (" + name + ")"
+			}
 			h.mu.Lock()
-			a := announce{Magic: announceMagic, Version: Version, Hash: h.dataHash, Port: port, Name: name, Players: len(h.players) + 1, Started: h.started}
+			a := announce{Magic: announceMagic, Version: Version, Hash: h.dataHash, Port: port, Name: label, Players: len(h.players) + 1, Started: h.started}
 			h.mu.Unlock()
 			b, _ := json.Marshal(a)
 			for _, to := range broadcastAddrs() {
@@ -117,6 +124,7 @@ func NewDiscovery(hash string) *Discovery {
 }
 
 func (d *Discovery) loop() {
+	defer crash.Guard("netplay.discovery")
 	buf := make([]byte, 2048)
 	for {
 		n, from, err := d.c.ReadFromUDP(buf)
