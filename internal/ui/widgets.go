@@ -253,7 +253,7 @@ func dashedCircle(dst *ebiten.Image, x, y, r float64, c color.Color, dash float6
 	if r < 3 || offscreen(dst, (x-r)*rs, (y-r)*rs, (x+r)*rs, (y+r)*rs, 2) {
 		return
 	}
-	n := max(12, min(240, int(2*math.Pi*r/dash)))
+	n := max(12, min(128, int(2*math.Pi*r/dash)))
 	n += n % 2
 	for i := 0; i < n; i += 2 {
 		a, b := 2*math.Pi*float64(i)/float64(n), 2*math.Pi*float64(i+1)/float64(n)

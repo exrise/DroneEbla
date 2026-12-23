@@ -375,9 +375,9 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 	if g.layers["ad"] {
 		radar := func(ut *data.UnitType, x, y float64, c color.RGBA) {
 			sx, sy := g.cam.ToScreen(x, y)
-			dashedCircle(dst, sx, sy, ut.RadarKm*z, withAlpha(c, 70), 16)
+			dashedCircle(dst, sx, sy, ut.RadarKm*z, withAlpha(c, 70), 30)
 			if k := math.Min(1, ut.RadarLow); k > 0 && ut.RadarKm*k*z >= 8 {
-				dashedCircle(dst, sx, sy, ut.RadarKm*k*z, withAlpha(c, 170), 7)
+				dashedCircle(dst, sx, sy, ut.RadarKm*k*z, withAlpha(c, 170), 14)
 			}
 		}
 		for _, un := range v.Units {
