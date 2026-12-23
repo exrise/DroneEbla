@@ -1023,6 +1023,15 @@ func (g *Game) drawTopBar() {
 		u.Tooltip(int(x), 4, int(w), topH-8, tip)
 		x += w
 	}
+	// Если показатели не помещаются до кнопок времени (узкий экран, крупный масштаб), ячейки сжимаются.
+	pauseX := float64(u.W - 22 - 96 - 12 - 5*38 - 100)
+	power := fmt.Sprintf("%.0f/%.0f", v.Power[0], v.Power[1])
+	moneyW := math.Max(114, textWidth(data.MoneyShort(v.Side, v.Res[data.ResMoney]), 16)+textWidth("+"+data.MoneyShort(v.Side, math.Abs(v.Rates[data.ResMoney]))+"/ч", 12)+22)
+	resW, smallW := 114.0, 74.0
+	if over := x + moneyW + float64(data.NumRes-1)*resW + 2*smallW + textWidth(power, 16) + 8 - pauseX; over > 0 {
+		cut := math.Min(14, over/float64(data.NumRes+1))
+		resW, smallW = resW-cut, smallW-cut
+	}
 	for i := 0; i < data.NumRes; i++ {
 		rc := colGood
 		if v.Rates[i] < -0.05 {
@@ -1049,11 +1058,11 @@ func (g *Game) drawTopBar() {
 				}
 			}
 		}
-		cell(data.ResName(i, v.Side), fmtNum(v.Res[i]), vc, fmtRate(v.Rates[i])+"/ч", rc, 114, tip)
+		cell(data.ResName(i, v.Side), fmtNum(v.Res[i]), vc, fmtRate(v.Rates[i])+"/ч", rc, resW, tip)
 	}
-	cell("Мораль", fmt.Sprintf("%.0f", v.Morale), colorForFrac(v.Morale/100), "", colDim, 74,
+	cell("Мораль", fmt.Sprintf("%.0f", v.Morale), colorForFrac(v.Morale/100), "", colDim, smallW,
 		g.moraleEffects()+"\nПадает от потерь, блэкаутов, потери городов, мобилизации; растёт от помощи, взятия городов, поражения ключевых объектов врага и пропаганды.")
-	cell("Резерв", fmt.Sprintf("%.0fk", v.People), colText, "", colDim, 74,
+	cell("Резерв", fmt.Sprintf("%.0fk", v.People), colText, "", colDim, smallW,
 		fmt.Sprintf("Мобилизационный резерв, тыс. человек. Потеря рабочей силы: %.0f%%", v.LaborLoss*100))
 	ec := colGood
 	if v.Blackout > 0.05 {
@@ -1061,11 +1070,10 @@ func (g *Game) drawTopBar() {
 	}
 	etip := fmt.Sprintf("Генерация / потребление. Без света: %.0f%% населения", v.Blackout*100)
 	ex := x
-	cell("Энергия, МВт", fmt.Sprintf("%.0f/%.0f", v.Power[0], v.Power[1]), ec, "", colDim, 132, etip)
+	cell("Энергия, МВт", power, ec, "", colDim, 132, etip)
 	if len(v.EnemyPower) > 0 {
 		// На самом узком экране строка упирается в кнопки времени: сдвигаем её влево, под значениями там пусто.
 		foe := fmt.Sprintf("враг ≈%.0f/%.0f", v.EnemyGen, v.EnemyUse)
-		pauseX := float64(u.W - 22 - 96 - 12 - 5*38 - 100)
 		drawText(u.screen, foe, math.Min(ex, pauseX-8-textWidth(foe, 12)), 44, 12, colDim, 0)
 		u.Tooltip(int(ex), 4, 132, topH-8, etip+fmt.Sprintf("\nПротивник (оценка по разведданным): ≈%.0f / ≈%.0f МВт. Подробно — вкладка «Разведка».", v.EnemyGen, v.EnemyUse))
 	}
