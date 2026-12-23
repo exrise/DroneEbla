@@ -85,25 +85,18 @@ func readMeta(sav string) (saveMeta, bool) {
 	return m, true
 }
 
-// saveLabel — подпись сохранения в списке.
+// saveLabel — подпись сохранения на кнопке «Продолжить»: игровое время, сторона и режим.
 func saveLabel(sav string) string {
 	name := filepath.Base(sav)
 	m, ok := readMeta(sav)
 	if !ok {
 		return name
 	}
-	prefix := ""
-	switch {
-	case m.Exit:
-		prefix = "При выходе · "
-	case m.Auto:
-		prefix = "Автосохранение · "
-	}
 	side := ""
 	if m.Side >= 0 && m.Side < len(data.SideNames) {
 		side = data.SideNames[m.Side] + " · "
 	}
-	return fmt.Sprintf("%s%s · %s%s · %s", prefix, sim.FmtTime(m.Time), side, m.Mode, m.Saved)
+	return capFirst(sim.FmtTime(m.Time)) + " · " + side + m.Mode
 }
 
 // autosaveTick вызывается каждый кадр в игре: хост раз в 6 игровых часов пишет сохранение по кругу в 3 слота.
@@ -209,4 +202,59 @@ func (g *Game) continueGame() {
 func deleteSave(sav string) {
 	os.Remove(sav)
 	os.Remove(metaPath(sav))
+}
+
+// saveInfo — строка списка сохранений: описание читается с диска один раз, когда открывают экран загрузки.
+type saveInfo struct {
+	path string
+	meta saveMeta
+	ok   bool // описание есть
+}
+
+// title — чем это сохранение отличается от соседних: игровое время (без описания — имя файла).
+func (s *saveInfo) title() string {
+	if !s.ok {
+		return strings.TrimSuffix(filepath.Base(s.path), ".sav")
+	}
+	return capFirst(sim.FmtTime(s.meta.Time))
+}
+
+// kind — как сделано сохранение.
+func (s *saveInfo) kind() string {
+	switch {
+	case !s.ok:
+		return "Без описания"
+	case s.meta.Exit:
+		return "При выходе"
+	case s.meta.Auto:
+		return "Автосохранение"
+	case strings.HasPrefix(filepath.Base(s.path), "crash_"):
+		return "Аварийное"
+	}
+	return "Вручную"
+}
+
+// refreshSaves перечитывает список и сохраняет выбор, если выбранный файл на месте.
+func (g *Game) refreshSaves() {
+	g.saves = g.saves[:0]
+	keep := false
+	for _, f := range g.listSaves() {
+		m, ok := readMeta(f)
+		g.saves = append(g.saves, saveInfo{f, m, ok})
+		keep = keep || f == g.saveSel
+	}
+	if !keep {
+		g.saveSel = ""
+		if len(g.saves) > 0 {
+			g.selectSave(&g.saves[0])
+		}
+	}
+}
+
+// selectSave выбирает сохранение; сторона подставляется та, за которую играли.
+func (g *Game) selectSave(s *saveInfo) {
+	g.saveSel, g.delArm, g.menuErr = s.path, "", ""
+	if s.ok && s.meta.Side >= 0 && s.meta.Side < 2 {
+		g.menuSide = s.meta.Side
+	}
 }

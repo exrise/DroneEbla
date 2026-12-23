@@ -14,7 +14,7 @@ import (
 // Прогресс (маска выполненных пунктов) и флаг «больше не показывать» лежат в settings.json.
 
 const (
-	tutReady    = iota // расставить резерв и нажать «Готов»
+	tutReady    = iota // расставить резерв и нажать «Готово»
 	tutResearch        // выбрать исследование
 	tutOrder           // добавить позицию в госзаказ
 	tutMove            // отправить юнит маршем
@@ -32,14 +32,14 @@ type tutStep struct {
 }
 
 var tutSteps = [tutCount]tutStep{
-	tutReady:    {"Расставить резерв и нажать «Готов»", "Перед войной есть время на подготовку: поставьте резерв на карту (панель справа внизу) и нажмите «Готов».", -1},
-	tutResearch: {"Выбрать исследование", "Вкладка «Наука»: выберите, что изучать. Пока исследование не выбрано, наука стоит.", 4},
-	tutOrder:    {"Добавить позицию в госзаказ", "Вкладка «Госзаказ»: добавьте технику или боеприпасы в очередь производства.", 1},
-	tutMove:     {"Отправить юнит маршем", "Выберите юнит (например, через вкладку «Арсенал») и щёлкните правой кнопкой по своей территории.", 2},
-	tutFront:    {"Позиция или главный удар на фронте", "Вкладка «Фронт»: задайте позицию (оборона, наступление) или назначьте главный удар на карте.", 0},
-	tutLayer:    {"Включить слой карты", "Кнопки слоёв под верхней панелью справа: ПВО, разведка, логистика, энергия, ресурсы.", -1},
+	tutReady:    {"Расставить резерв перед войной", "Перед войной есть время на подготовку: поставьте резерв на карту (панель справа внизу) и нажмите «Готово».", -1},
+	tutResearch: {"Выбрать исследование", "Раздел «Наука»: выберите, что изучать. Пока исследование не выбрано, наука стоит.", 4},
+	tutOrder:    {"Добавить позицию в госзаказ", "Раздел «Госзаказ»: добавьте технику или боеприпасы в очередь производства.", 1},
+	tutMove:     {"Отправить юнит маршем", "Выберите юнит (например, через раздел «Арсенал») и щёлкните правой кнопкой по своей территории.", 2},
+	tutFront:    {"Позиция или главный удар на фронте", "Раздел «Фронт»: задайте позицию (оборона, наступление) или назначьте главный удар на карте.", 0},
+	tutLayer:    {"Включить слой карты", "Кнопки слоёв над картой: ПВО, спутники, логистика, энергия, ресурсы.", -1},
 	tutStrike:   {"Нанести первый удар", "После начала войны выберите пусковую, площадку БПЛА или аэродром и нажмите «Удар» (F).", -1},
-	tutSave:     {"Сохранить игру (F5)", "Сохраняет хост: F5 или кнопка «Сохранить» в меню партии. Сохранение загрузит кнопка «Продолжить».", -1},
+	tutSave:     {"Сохранить игру (F5)", "Сохраняет хост: F5 или кнопка с дискетой в верхней строке. Сохранение загрузит кнопка «Продолжить».", -1},
 }
 
 // tutActive — входит ли пункт в список в этой партии: сохранять может только хост.
@@ -124,9 +124,6 @@ func (g *Game) tutorialUpdate() {
 		g.tutInit = true
 		// В одиночной игре и песочнице список открыт сразу, в сетевой — свёрнут в кнопку.
 		g.tutOpen = v.Sandbox
-		if g.tutOpen {
-			g.helpOpen = false
-		}
 	}
 	if !v.Placement {
 		g.tutNote(tutReady, quiet)
@@ -136,48 +133,24 @@ func (g *Game) tutorialUpdate() {
 	}
 }
 
-// tutButtonW — ширина кнопки «Первые шаги N/M».
-const tutButtonW = 170
-
-// tutButton рисует кнопку «Первые шаги N/M»; по клику список открывается, а подсказка по клавишам закрывается.
-func (g *Game) tutButton(x, y int) {
-	u := &g.ui
-	done, total := g.tutProgress()
-	u.Panel(x-6, y-5, tutButtonW+12, 38)
-	if u.Button(x, y, tutButtonW, 28, fmt.Sprintf("Первые шаги %d/%d", done, total)) {
-		g.tutOpen, g.helpOpen = true, false
-	}
-	u.Tooltip(x, y, tutButtonW, 28, "Чек-лист: что сделать в первые минуты. Пункты отмечаются сами.")
-}
-
 // drawTutorial — раскрытая плашка чек-листа в правом нижнем слоте.
 func (g *Game) drawTutorial() {
 	u := &g.ui
 	done, total := g.tutProgress()
-	rows := total
-	const rowH, head, foot = 24, 46, 42
-	h := head + rows*rowH + foot
+	const rowH, head, foot = 27, 66, 46
+	h := head + total*rowH + foot
 	x, y := u.W-infoW-8, u.H-h-8
-	g.noteRight(y - 40)
-	// Над плашкой — кнопка подсказки по клавишам (на подложке).
-	u.Panel(x+infoW-150-6, y-34-5, 150+12, 38)
-	if u.Button(x+infoW-150, y-34, 150, 28, "F1 — подсказки") {
-		g.helpOpen, g.helpPinned, g.tutOpen = true, true, false
-		return
-	}
+	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
-	drawBold(u.screen, "Первые шаги", float64(x+16), float64(y+10), 15, colText, 0)
-	drawText(u.screen, fmt.Sprintf("%d из %d", done, total), float64(x+16)+textWidth("Первые шаги", 15)+12, float64(y+12), 13, colDim, 0)
-	if u.Button(x+infoW-34, y+6, 26, 26, "×") {
+	drawDisplay(u.screen, "Первые шаги", float64(x+16), float64(y+12), 22, colText, 0)
+	drawText(u.screen, fmt.Sprintf("%d из %d", done, total), float64(x+28)+displayWidth("Первые шаги", 22), float64(y+19), 13, colDim, 0)
+	if u.closeButton(x+infoW-38, y+10) {
 		g.tutOpen = false
 		return
 	}
-	// Полоса прогресса.
-	fillRect(u.screen, float64(x+16), float64(y+37), float64(infoW-32), 3, color.RGBA{40, 40, 40, 40})
 	if total > 0 {
-		fillRect(u.screen, float64(x+16), float64(y+37), float64(infoW-32)*float64(done)/float64(total), 3, colGood)
+		u.Bar(x+16, y+47, infoW-32, 4, float64(done)/float64(total), colAccent)
 	}
-	pulse := 0.5 + 0.5*math.Sin(float64(u.in.tick)/12)
 	ry := y + head
 	next := true // первый невыполненный пункт выделяется
 	for i := 0; i < tutCount; i++ {
@@ -185,36 +158,40 @@ func (g *Game) drawTutorial() {
 			continue
 		}
 		st := tutSteps[i]
-		isDone := g.set.Tutorial&(1<<i) != 0
-		cx, cy := float64(x+26), float64(ry+rowH/2)
-		c := colText
+		c, ic, icon := color.RGBA{200, 207, 212, 255}, colDim, rune(icSquare)
 		switch {
-		case isDone:
-			c = colDim
-			disc(u.screen, cx, cy, 7, colGood)
-			line(u.screen, cx-3.5, cy, cx-1, cy+3, color.White, 2)
-			line(u.screen, cx-1, cy+3, cx+4, cy-3, color.White, 2)
+		case g.set.Tutorial&(1<<i) != 0:
+			c, ic, icon = colOff, colGood, icSquareCheck
 		case next:
 			next = false
-			disc(u.screen, cx, cy, 6+1.5*pulse, withAlpha(colWarn, uint8(110+90*pulse)))
-			disc(u.screen, cx, cy, 4, colWarn)
-		default:
-			disc(u.screen, cx, cy, 6, color.RGBA{60, 60, 60, 60})
-			disc(u.screen, cx, cy, 4, color.RGBA{10, 10, 10, 10})
+			c, ic = colText, colAccent
+			u.box(float64(x+8), float64(ry), infoW-16, rowH-2, radBox, rgba4(colAccent, 0.12), rgba4(colAccent, 0.35))
 		}
-		drawText(u.screen, st.title, float64(x+42), float64(ry+5), 13, c, 0)
+		cy := float64(ry) + float64(rowH-2)/2
+		hover := u.mouseIn(x+8, ry, infoW-16, rowH)
+		if hover && st.tab >= 0 {
+			u.rowHi(float64(x+8), float64(ry), infoW-16, rowH-2)
+		}
+		drawIcon(u.screen, icon, float64(x+27), cy, 19, ic)
+		drawText(u.screen, st.title, float64(x+46), cy-8, 13, c, 0)
+		if st.tab >= 0 {
+			drawIcon(u.screen, icChevronRight, float64(x+infoW-26), cy, 16, colDim)
+		}
 		u.Tooltip(x+8, ry, infoW-16, rowH, st.tip)
-		if st.tab >= 0 && u.mouseIn(x+8, ry, infoW-16, rowH) && u.in.click && !u.in.consumed {
-			u.in.consumed = true
-			g.tab = st.tab
+		if st.tab >= 0 && u.clicked(x+8, ry, infoW-16, rowH) {
+			g.openTab(st.tab)
 			g.tutPulseTab, g.tutPulseUntil = st.tab, time.Now().Add(6*time.Second)
 		}
 		ry += rowH
 	}
-	if u.Button(x+16, y+h-foot+8, 200, 26, "Больше не показывать") {
+	by := y + h - foot + 6
+	if u.ButtonState(x+16, by, 176, 28, "Больше не показывать", false, true) {
 		g.set.TutorialDone, g.tutOpen = true, false
 		g.saveSettings()
-		g.toast("Список скрыт. Вернуть его можно в «Настройках».")
+		g.toast("Список скрыт. Вернуть его можно в настройках, раздел «Интерфейс».")
+	}
+	if u.ButtonState(x+infoW-16-140, by, 140, 28, "Клавиши (F1)", false, true) {
+		g.helpOpen = true
 	}
 }
 

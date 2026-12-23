@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"image/color"
+	"strings"
 
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/netplay"
@@ -25,10 +26,9 @@ func (g *Game) leaveLobby() {
 	g.scene = sceneMenu
 }
 
-// drawLobby — лобби: два столбца по три слота, выбор стороны, начало партии.
+// drawLobby — лобби: слева под логотипом — состояние и адреса, справа — две стороны по три места.
 func (g *Game) drawLobby() {
 	u := &g.ui
-	cx, y := g.menuFrame("Лобби: до 6 игроков, до 3 за сторону")
 	if g.sess == nil {
 		g.scene = sceneMenu
 		return
@@ -44,100 +44,168 @@ func (g *Game) drawLobby() {
 		g.startGame(g.sess)
 		return
 	}
-	colW := 300
+	host := g.sess.IsHost()
+	for _, m := range g.sess.Messages() {
+		g.menuErr = m
+	}
+	const slotH, slotGap = 42, 6
+	ph := 66 + 26 + 14 + 64 + lob.Max*(slotH+slotGap) + 12 + 40 + 28 + 68 + 24
+	x, y, w, foot := g.menuPanel("Лобби", "До шести игроков, до трёх за сторону.", ph, false)
+	g.lobbyAside(host)
+
+	cw := (w - 24) / 2
 	for side := 0; side < 2; side++ {
-		x := cx - colW - 20
-		if side == 1 {
-			x = cx + 20
-		}
+		cx := x + side*(cw+24)
 		total := lob.Count(side)
 		if lob.Bots[side] {
 			total++
 		}
-		drawBold(u.screen, fmt.Sprintf("%s (%d/%d)", data.SideNames[side], total, lob.Max), float64(x), float64(y), 18, sideText(side), 0)
-		row := 0
+		drawFlag(u.screen, side, float64(cx), float64(y+8), 39, 26)
+		drawDisplay(u.screen, data.SideNames[side], float64(cx+52), float64(y+4), 28, colText, 0)
+		drawText(u.screen, fmt.Sprintf("%d из %d", total, lob.Max), float64(cx+cw), float64(y+14), 14, colDim, 2)
+		sy := y + 54
+		slot := func(icon rune, name string, c color.Color, filled, mine bool) {
+			fill, rim := [4]float32{0, 0, 0, 0.16}, [4]float32{1, 1, 1, 0.07}
+			if filled {
+				fill, rim = [4]float32{1, 1, 1, 0.07}, [4]float32{1, 1, 1, 0.14}
+			}
+			if mine {
+				fill, rim = rgba4(colAccent, 0.14), rgba4(colAccent, 0.7)
+			}
+			u.box(float64(cx), float64(sy), float64(cw), slotH, radBox, fill, rim)
+			drawIcon(u.screen, icon, float64(cx+24), float64(sy+slotH/2), 20, c)
+			drawText(u.screen, fitText(name, 15, float64(cw-110)), float64(cx+44), float64(sy+slotH/2-10), 15, c, 0)
+		}
+		n := 0
 		for _, p := range lob.Players {
 			if p.Side != side {
 				continue
 			}
-			name := p.Name
-			col := colText
-			if p.ID == lob.You {
-				name += " (вы)"
-				col = colAccent
+			mine := p.ID == lob.You
+			icon := rune(icUser)
+			if p.Host {
+				icon = icCrown
 			}
-			u.card(float64(x), float64(y+30+row*34), float64(colW), 30, color.RGBA{255, 255, 255, 110}, 0.2)
-			drawText(u.screen, name, float64(x+10), float64(y+37+row*34), 16, col, 0)
-			row++
+			slot(icon, p.Name, colText, true, mine)
+			switch {
+			case mine:
+				drawText(u.screen, "вы", float64(cx+cw-14), float64(sy+slotH/2-9), 13, colAccent, 2)
+			case p.Host:
+				drawText(u.screen, "хост", float64(cx+cw-14), float64(sy+slotH/2-9), 13, colDim, 2)
+			}
+			sy += slotH + slotGap
+			n++
 		}
 		if lob.Bots[side] {
-			u.card(float64(x), float64(y+30+row*34), float64(colW), 30, color.RGBA{120, 170, 255, 110}, 0.2)
-			drawText(u.screen, "Бот (ИИ)", float64(x+10), float64(y+37+row*34), 16, colAccent, 0)
-			row++
-		}
-		for ; row < lob.Max; row++ {
-			u.card(float64(x), float64(y+30+row*34), float64(colW), 30, color.RGBA{255, 255, 255, 40}, 0)
-			drawText(u.screen, "свободно", float64(x+10), float64(y+37+row*34), 15, colDim, 0)
-		}
-		can := me.Side != side && lob.Count(side) < lob.Max && (!lob.Started || me.Side < 0) && !(me.Host && lob.Started)
-		if u.ButtonState(x, y+30+lob.Max*34+6, colW, 32, "Играть за сторону: "+data.SideNames[side], me.Side == side, can || me.Side == side) && can {
-			g.sess.PickSide(side)
-		}
-		if g.sess.IsHost() && !lob.Started {
-			lbl := "Добавить бота за сторону: " + data.SideNames[side]
-			if lob.Bots[side] {
-				lbl = "Убрать бота: " + data.SideNames[side]
+			slot(icRobot, "Бот", colText, true, false)
+			if host && !lob.Started && u.ButtonState(cx+cw-84, sy+7, 76, 28, "Убрать", false, true) {
+				g.sess.ToggleBot(side)
 			}
-			room := total < lob.Max || lob.Bots[side]
-			if u.ButtonState(x, y+30+lob.Max*34+44, colW, 32, lbl, lob.Bots[side], room) {
+			sy += slotH + slotGap
+			n++
+		}
+		for ; n < lob.Max; n++ {
+			slot(icUserPlus, "Свободно", colOff, false, false)
+			sy += slotH + slotGap
+		}
+		sy += 6
+		can := me.Side != side && lob.Count(side) < lob.Max && (!lob.Started || me.Side < 0) && !(me.Host && lob.Started)
+		bw := cw
+		if host && !lob.Started {
+			bw = cw/2 - 4
+			if u.ActionButton(btnPlain, cx+cw-bw, sy, bw, 40, icRobot, "Добавить бота", total < lob.Max && !lob.Bots[side]) {
 				g.sess.ToggleBot(side)
 			}
 		}
-	}
-	by := y + 30 + lob.Max*34 + 148
-	switch {
-	case g.sess.IsHost():
-		ok := (lob.Count(0) > 0 || lob.Bots[0]) && (lob.Count(1) > 0 || lob.Bots[1])
-		msg := "Выберите сторону и дождитесь игроков. Нужен игрок или бот за каждую сторону."
-		if ok {
-			msg = "Всё готово. Когда все подключились — нажмите «Начать». Скоростью и паузой управляете только вы."
+		label := "Играть здесь"
+		if me.Side == side {
+			label = "Вы здесь"
 		}
-		g.centerText(msg, cx, float64(by-54), 640, 13, colDim)
-		if u.ButtonState(cx+10, by, 200, 40, "Начать", false, ok) {
+		if u.ActionButton(btnPlain, cx, sy, bw, 40, 0, label, can) {
+			g.sess.PickSide(side)
+		}
+	}
+
+	ok := (lob.Count(0) > 0 || lob.Bots[0]) && (lob.Count(1) > 0 || lob.Bots[1])
+	msg, mc := "", color.Color(colDim)
+	switch {
+	case host && ok:
+		msg = "Можно начинать, как только все подключатся. Паузой и скоростью управляете только вы."
+	case host:
+		msg = "За каждую сторону нужен игрок или бот."
+	case lob.Started && me.Side < 0:
+		msg, mc = "Партия уже идёт — выберите сторону со свободным местом, чтобы войти.", colWarn
+	case me.Side < 0:
+		msg = "Выберите сторону. Партию начнёт хост."
+	default:
+		msg = "Вы в игре. Ждём, пока хост начнёт партию."
+	}
+	if host {
+		if u.ActionButton(btnPrimary, x+w-240, foot, 240, 44, icPlayerPlay, "Начать", ok) || (ok && u.in.enter) {
 			g.sess.StartGame()
 			if l := g.sess.Lobby(); l != nil && l.Started {
 				g.startGame(g.sess)
 				return
 			}
 		}
-	case lob.Started && me.Side < 0:
-		g.centerText("Партия уже идёт — выберите сторону с свободным местом, чтобы войти.", cx, float64(by-54), 640, 13, colWarn)
-	case me.Side < 0:
-		g.centerText("Выберите сторону. Затем хост начнёт партию.", cx, float64(by-54), 640, 13, colDim)
-	default:
-		g.centerText("Вы в игре. Ждём, пока хост начнёт партию…", cx, float64(by-54), 640, 13, colDim)
 	}
-	exit := "Выйти"
-	if g.sess.Lost() {
-		exit = "В главное меню"
-	}
-	if u.Button(cx-210, by, 200, 40, exit) {
+	if u.ActionButton(btnPlain, x, foot, 190, 44, icDoorExit, "Покинуть", true) {
 		g.leaveLobby()
 		return
 	}
-	for _, m := range g.sess.Messages() {
-		g.menuErr = m
+	tw := w - 190 - 24
+	if host {
+		tw -= 240 + 24
 	}
-	ey := float64(by + 56)
-	// Состояние связи: переподключение, причина обрыва; потеря связи окончательная — крупно и красным.
-	if st := g.sess.Status(); st != "" && st != netplay.StatusLobby {
-		col := colWarn
-		if g.sess.Lost() {
-			col = colBad
+	lines := wrap(msg, 14, float64(tw))
+	for i, l := range lines {
+		drawText(u.screen, l, float64(x+190+24), float64(foot+22-10*len(lines)+i*20), 14, mc, 0)
+	}
+}
+
+// lobbyAside — левый столбец лобби: кто вы здесь, адреса для друзей, состояние связи.
+func (g *Game) lobbyAside(host bool) {
+	u := &g.ui
+	x, y := g.sideX(), 64+44+44
+	if host {
+		drawDisplay(u.screen, "Вы хост", float64(x), float64(y), 22, colText, 0)
+		y = g.paraMenu("Игра видна в списке у всех в вашей сети. Если друг её не видит, продиктуйте адрес:", x, y+34, navW-20, colDim) + 6
+		for i, ip := range g.localIPs() {
+			if i > 4 {
+				break
+			}
+			c := colText
+			if strings.HasPrefix(ip, "26.") {
+				c = colAccent
+			}
+			drawBold(u.screen, ip, float64(x), float64(y), 16, c, 0)
+			if strings.HasPrefix(ip, "26.") {
+				drawText(u.screen, "Radmin VPN", float64(x)+150, float64(y+2), 13, colDim, 0)
+			}
+			y += 25
 		}
-		ey = g.centerText(st, cx, ey, 640, 14, col) + 4
+	} else {
+		drawDisplay(u.screen, "Вы подключены", float64(x), float64(y), 22, colText, 0)
+		y = g.paraMenu("Выберите сторону — партию начнёт хост.", x, y+34, navW-20, colDim)
+	}
+	y += 14
+	// Состояние связи: переподключение, причина обрыва; потеря связи окончательная — красным.
+	if st := g.sess.Status(); st != "" && st != netplay.StatusLobby {
+		c := colWarn
+		if g.sess.Lost() {
+			c = colBad
+		}
+		y = g.paraMenu(st, x, y, navW-20, c) + 6
 	}
 	if g.menuErr != "" {
-		g.centerText(g.menuErr, cx, ey, 640, 14, colWarn)
+		g.paraMenu(g.menuErr, x, y, navW-20, colWarn)
 	}
+}
+
+// localIPs — адреса этого компьютера; список сетевых карт опрашивается раз в несколько секунд.
+func (g *Game) localIPs() []string {
+	if t := g.ui.in.tick; g.ips == nil || t-g.ipsTick > 300 {
+		g.ips, g.ipsTick = netplay.LocalIPs(), t
+	}
+	return g.ips
 }

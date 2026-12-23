@@ -3,9 +3,7 @@ package ui
 import (
 	"fmt"
 	"image"
-	"image/color"
 	"math"
-	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,7 +19,6 @@ import (
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/netplay"
 	"github.com/exrise/droneebla/internal/sim"
-	"github.com/exrise/droneebla/internal/version"
 	"github.com/exrise/droneebla/internal/world"
 )
 
@@ -59,6 +56,7 @@ type Selection struct {
 type toast struct {
 	text  string
 	at    time.Time
+	level int // важность: 0 — обычное, 1 — внимание, 2 — тревога
 	count int // сколько раз подряд пришло одно и то же сообщение
 	has   bool
 	x, y  float64 // где произошло событие (км); клик по сообщению переносит туда камеру
@@ -83,7 +81,7 @@ type Game struct {
 	frameDT        float64     // секунд с прошлого кадра игры, не больше 0,05
 	dragTr         dragTracker // скорость перетаскивания карты (инерция)
 	tab            int
-	glass          bool // стиль «жидкое стекло»
+	glass          bool // полупрозрачные панели
 	fxFailed       bool
 	menuCheat      bool // галочка «всё открыто» в настройке песочницы
 	set            Settings
@@ -105,10 +103,10 @@ type Game struct {
 	menuPage       int                // 0 — меню, 1 — настройки, 2 — подтверждение выхода, 3 — подтверждение капитуляции
 	victoryHidden  bool               // окно итогов скрыто («Смотреть карту»)
 	techOpen       bool               // открыто окно исследований
+	techAt         map[string]float64 // где в окне исследований начинается каждая группа (прокрутка)
 	scroll         map[string]float64 // цель прокрутки панелей (пикселей)
 	scrollV        map[string]float64 // показанное смещение: плавно догоняет цель
 	sbGrab         float64            // за какую точку ползунка прокрутки взялись
-	frameBottom    int                // нижний край панели меню (логические единицы)
 	mm             miniMap            // миникарта
 	rightTop       int                // верхний край панелей справа снизу в прошлом кадре
 	rightTopCur    int                // то же в текущем кадре (набирается при рисовании панелей)
@@ -123,9 +121,7 @@ type Game struct {
 	evSeen         uint64
 	infoUsed       int       // высота содержимого карточки выбранного объекта в прошлом кадре
 	infoKey        string    // что выбрано (при смене высота пересчитывается)
-	helpStart      time.Time // когда началась партия (плашка клавиш сворачивается через 90 с)
-	helpPinned     bool      // игрок сам переключил плашку: автосворачивание отключено
-	helpOpen       bool
+	helpOpen       bool      // открыта таблица клавиш (F1)
 	tutOpen        bool      // чек-лист «Первые шаги» раскрыт (иначе кнопка)
 	tutInit        bool      // вид слота справа внизу выбран для этой партии
 	tutPulseTab    int       // вкладка, у которой пульсирует точка после клика по пункту чек-листа
@@ -142,7 +138,7 @@ type Game struct {
 	ipField      TextField
 	disc         *netplay.Discovery // поиск лобби на экране «Подключиться»
 	menuErr      string
-	saves        []string
+	saves        []saveInfo
 	lastW, lastH int
 	auto         *autoShot
 	notices      []string
@@ -153,8 +149,17 @@ type Game struct {
 	autoErr      atomic.Pointer[string] // ошибка автосохранения, ещё не показанная игроку
 	quitReq      bool                   // игрок нажал «Выход»: завершить игру в ближайшем Update
 	contSave     string                 // новейшее сохранение для кнопки «Продолжить» (пусто — нет)
-	contLabel    string                 // его подпись
-	contTick     int                    // тик последней проверки папки сохранений
+	frameW       int                    // размер кадра в пикселях
+	frameH       int
+	contLabel    string   // его подпись
+	bg           menuBG   // фон меню
+	nav          menuNav  // список пунктов главного меню
+	ips          []string // адреса этого компьютера для лобби
+	ipsTick      int
+	saveSel      string // выбранное сохранение на экране загрузки
+	setPage      int    // раздел настроек
+	panelOff     bool   // левая панель свёрнута до полосы вкладок
+	contTick     int    // тик последней проверки папки сохранений
 	contInit     bool
 	delArm       string          // сохранение, у которого нажато «Удалить» (ждёт подтверждения)
 	multi        map[uint32]bool // групповое выделение юнитов (два и больше)
@@ -287,6 +292,8 @@ func (g *Game) update() error {
 	g.glassKey()
 	if g.scene == sceneGame {
 		g.gameKeys()
+	} else {
+		g.menuKeys()
 	}
 	return nil
 }
@@ -295,6 +302,7 @@ func (g *Game) resetInput() {
 	in := &g.ui.in
 	in.click, in.rclick, in.dblclick, in.consumed, in.overUI = false, false, false, false, false
 	in.wheel = 0
+	in.enter = false
 	in.chars, in.backspace, in.pasteReq = in.chars[:0], 0, false
 }
 
@@ -314,12 +322,14 @@ func (g *Game) draw(screen *ebiten.Image) {
 	t0 := time.Now()
 	defer func() { g.perf.drawMs = ema(g.perf.drawMs, float64(time.Since(t0).Microseconds())/1000) }()
 	g.ui.screen = screen
+	g.frameW, g.frameH = screen.Bounds().Dx(), screen.Bounds().Dy()
 	g.ui.W, g.ui.H = int(float64(screen.Bounds().Dx())/rs), int(float64(screen.Bounds().Dy())/rs)
 	g.ui.glassK = glassTintK(g.set.GlassOpacity)
 	g.ui.tipInstant = g.auto != nil
 	g.fxInit()
 	screen.Fill(colPanel2)
 	if g.scene != sceneGame {
+		g.frameDT = g.camDT(t0)
 		g.drawBackdrop(screen)
 		g.glassPrep(screen)
 	}
@@ -386,258 +396,6 @@ const (
 	toastMax  = 4
 )
 
-// ---------------------------------------------------------------------
-// Меню.
-
-func (g *Game) menuFrame(title string) (int, int) {
-	u := &g.ui
-	cx := u.W / 2
-	g.drawLogo(float64(cx), 34)
-	drawText(u.screen, "Война на истощение: экономика, дроны и ПВО", float64(cx), 104, 17, colDim, 1)
-	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 470, sceneLoad: 640, sceneLobby: 520, sceneSettings: 770}[g.scene]
-	if ph == 0 || ph > u.H-150-24 {
-		ph = u.H - 150 - 24
-	}
-	pw := 700
-	if pw > u.W-40 {
-		pw = u.W - 40
-	}
-	u.Panel(cx-pw/2, 144, pw, ph)
-	g.frameBottom = 144 + ph
-	drawBold(u.screen, title, float64(cx), 164, 22, colText, 1)
-	drawText(u.screen, "версия "+version.Version, float64(u.W-14), float64(u.H-24), 12, colDim, 2)
-	return cx, 214
-}
-
-// menuW — ширина содержимого меню.
-const menuW = 560
-
-// centerText рисует абзац по центру с переносом по ширине w и возвращает следующий y.
-func (g *Game) centerText(text string, cx int, y float64, w float64, size float64, c color.Color) float64 {
-	for _, l := range wrap(text, size, w) {
-		drawText(g.ui.screen, l, float64(cx), y, size, c, 1)
-		y += size + 7
-	}
-	return y
-}
-
-// menuButtons — пара кнопок «Назад» и основное действие в ряд.
-func (g *Game) menuButtons(cx, y int, ok string) (back, act bool) {
-	u := &g.ui
-	back = u.Button(cx-200-8, y, 200, 42, "Назад")
-	act = u.Button(cx+8, y, 200, 42, ok)
-	return
-}
-
-func (g *Game) menuError(cx, y int) {
-	if g.menuErr != "" {
-		g.centerText(g.menuErr, cx, float64(y), menuW, 15, colBad)
-	}
-}
-
-func (g *Game) drawMenu() {
-	u := &g.ui
-	cx, y := g.menuFrame("Главное меню")
-	bw := menuW - 160
-	g.refreshContinue()
-	if g.contSave != "" {
-		if u.Button(cx-bw/2, y, bw, 42, "Продолжить") {
-			g.continueGame()
-		}
-		u.Tooltip(cx-bw/2, y, bw, 42, g.contLabel)
-		y += 50
-	}
-	items := []struct {
-		label string
-		scene int
-	}{
-		{"Создать сетевую игру (хост)", sceneHostSetup},
-		{"Подключиться к игре", sceneConnect},
-		{"Одиночная игра (против ИИ)", sceneSolo},
-		{"Песочница (оба игрока вручную)", sceneSandbox},
-		{"Загрузить сохранение", sceneLoad},
-		{"Настройки (экран, масштаб)", sceneSettings},
-	}
-	for _, it := range items {
-		if u.Button(cx-bw/2, y, bw, 42, it.label) {
-			g.scene, g.menuErr = it.scene, ""
-			if it.scene == sceneLoad {
-				g.saves = g.listSaves()
-			}
-		}
-		y += 50
-	}
-	if u.Button(cx-bw/2, y, bw, 42, "Выход") {
-		g.quitReq = true
-	}
-	y += 52
-	if g.menuErr != "" {
-		y = int(g.centerText(g.menuErr, cx, float64(y), menuW, 15, colBad)) + 4
-	} else {
-		y += 6
-	}
-	fy := float64(y)
-	fy = g.centerText("Сетевая игра до 6 игроков (до 3 за сторону) через Radmin VPN: хост создаёт игру, остальные видят его лобби в списке (при необходимости можно ввести IP из Radmin, 26.x.x.x) и выбирают сторону.", cx, fy, menuW, 13, colDim)
-	if fy > float64(u.H-90) {
-		return
-	}
-	fy = g.centerText("Игровые цифры лежат в папке data рядом с игрой — их можно править без пересборки (у всех игроков файлы должны совпадать).", cx, fy+4, menuW, 13, colDim)
-	for _, n := range g.notices {
-		fy = g.centerText(n, cx, fy+4, menuW, 13, colWarn)
-	}
-}
-
-// sidePicker — «Ваша сторона» и две кнопки в одной строке по центру.
-func (g *Game) sidePicker(cx, y int) {
-	u := &g.ui
-	drawText(u.screen, "Ваша сторона:", float64(cx-menuW/2+20), float64(y+9), 16, colText, 0)
-	if u.ButtonState(cx-30, y, 130, 36, "Россия", g.menuSide == data.RU, true) {
-		g.menuSide = data.RU
-	}
-	if u.ButtonState(cx+110, y, 130, 36, "Украина", g.menuSide == data.UA, true) {
-		g.menuSide = data.UA
-	}
-}
-
-func (g *Game) drawHostSetup() {
-	u := &g.ui
-	cx, y := g.menuFrame("Создание сетевой игры")
-	g.sidePicker(cx, y)
-	y += 56
-	drawText(u.screen, "Порт:", float64(cx-menuW/2+20), float64(y+9), 16, colText, 0)
-	g.portField.Draw(u, cx-30, y, 130, 36)
-	y += 60
-	fy := g.centerText("Ваши IP-адреса: сообщите игрокам адрес Radmin VPN (обычно 26.x.x.x).", cx, float64(y), menuW, 13, colDim) + 4
-	for i, ip := range netplay.LocalIPs() {
-		if i > 5 {
-			break
-		}
-		drawText(u.screen, ip, float64(cx), fy, 17, colAccent, 1)
-		fy += 24
-	}
-	by := int(fy) + 22
-	back, act := g.menuButtons(cx, by, "Создать")
-	if back {
-		g.scene = sceneMenu
-	}
-	if act {
-		port, err := strconv.Atoi(strings.TrimSpace(g.portField.Text))
-		if err != nil {
-			g.menuErr = "Неверный порт"
-		} else {
-			w := sim.New(g.cat, g.m, false)
-			h, err := netplay.NewHost(w, g.menuSide, port, g.dataHash)
-			if err != nil {
-				g.menuErr = "Не удалось открыть порт: " + err.Error()
-			} else {
-				g.openLobby(h)
-			}
-		}
-	}
-	g.menuError(cx, by+60)
-}
-
-func (g *Game) drawConnect() {
-	u := &g.ui
-	if g.disc == nil {
-		g.disc = netplay.NewDiscovery(g.dataHash)
-	}
-	cx, y := g.menuFrame("Подключение к игре")
-	y0 := g.centerText("Игры в вашей сети и в Radmin VPN находятся сами — выберите лобби.", cx, float64(y), menuW, 14, colDim)
-	list := g.disc.List()
-	ly := int(y0) + 8
-	if len(list) == 0 {
-		msg := "Ищем игры… Хост должен создать сетевую игру в той же сети."
-		if err := g.disc.Err(); err != nil {
-			msg = "Автопоиск недоступен (" + err.Error() + "). Введите IP вручную."
-		}
-		drawText(u.screen, msg, float64(cx), float64(ly+8), 14, colDim, 1)
-		ly += 36
-	}
-	for i, f := range list {
-		if i >= 5 {
-			break
-		}
-		lbl := fmt.Sprintf("%s — %s — игроков: %d/6", f.Name, f.IP, f.Players)
-		ok := f.Compatible
-		if !ok {
-			lbl += " (другая версия или данные)"
-		} else if f.Started {
-			lbl += " (идёт партия)"
-		}
-		if u.ButtonState(cx-menuW/2+20, ly, menuW-40, 34, lbl, false, ok) {
-			cl, err := netplay.Connect(net.JoinHostPort(f.IP, strconv.Itoa(f.Port)), g.dataHash)
-			if err != nil {
-				g.menuErr = "Ошибка: " + err.Error()
-			} else {
-				g.openLobby(cl)
-			}
-		}
-		ly += 40
-	}
-	ly += 6
-	drawText(u.screen, "Или введите IP хоста вручную (порт можно указать через двоеточие):", float64(cx), float64(ly), 13, colDim, 1)
-	g.ipField.Draw(u, cx-170, ly+22, 340, 38)
-	by := ly + 22 + 38 + 26
-	back, act := g.menuButtons(cx, by, "Подключиться")
-	if back {
-		g.scene = sceneMenu
-	}
-	if act {
-		cl, err := netplay.Connect(strings.TrimSpace(g.ipField.Text), g.dataHash)
-		if err != nil {
-			g.menuErr = "Ошибка: " + err.Error()
-		} else {
-			g.openLobby(cl)
-		}
-	}
-	g.menuError(cx, by+60)
-}
-
-func (g *Game) drawSandboxSetup() {
-	u := &g.ui
-	cx, y := g.menuFrame("Песочница")
-	g.sidePicker(cx, y)
-	y += 62
-	ty := g.centerText("Противник не управляется. Сторону можно переключать во время игры кнопкой в верхней панели.", cx, float64(y), menuW, 14, colDim)
-	mark := "[ ]"
-	if g.menuCheat {
-		mark = "[x]"
-	}
-	if u.ButtonState(cx-menuW/2+20, int(ty)+10, menuW-40, 36, mark+" Всё открыто: всё изучено, производство и стройка мгновенно и бесплатно", g.menuCheat, true) {
-		g.menuCheat = !g.menuCheat
-	}
-	by := int(ty) + 80
-	back, act := g.menuButtons(cx, by, "Начать")
-	if back {
-		g.scene = sceneMenu
-	}
-	if act {
-		w := sim.New(g.cat, g.m, true)
-		if g.menuCheat {
-			w.EnableCheat()
-		}
-		g.startGame(netplay.NewSandbox(w, g.menuSide))
-	}
-}
-
-func (g *Game) drawSoloSetup() {
-	cx, y := g.menuFrame("Одиночная игра")
-	g.sidePicker(cx, y)
-	ty := float64(y + 66)
-	ty = g.centerText("Противоположной стороной управляет компьютер.", cx, ty, menuW, 14, colText)
-	ty = g.centerText("ИИ играет по тем же правилам: видит только то, что видит его разведка, и отдаёт те же приказы. Его настройки — файл ai.json в папке data рядом с игрой.", cx, ty+4, menuW, 13, colDim)
-	by := int(ty) + 24
-	back, act := g.menuButtons(cx, by, "Начать")
-	if back {
-		g.scene = sceneMenu
-	}
-	if act {
-		w := sim.New(g.cat, g.m, true)
-		g.startSolo(w, g.menuSide)
-	}
-}
-
 // startSolo запускает одиночную игру.
 func (g *Game) startSolo(w *sim.World, human int) {
 	h := netplay.NewSolo(w, human)
@@ -663,56 +421,6 @@ func (g *Game) listSaves() []string {
 	return files
 }
 
-func (g *Game) drawLoad() {
-	u := &g.ui
-	cx, y := g.menuFrame("Загрузка сохранения")
-	g.sidePicker(cx, y)
-	y += 52
-	drawText(u.screen, "Порт:", float64(cx-menuW/2+20), float64(y+9), 16, colText, 0)
-	g.portField.Draw(u, cx-30, y, 130, 36)
-	ly := y + 54
-	if len(g.saves) == 0 {
-		g.centerText("Сохранений нет (папка saves рядом с игрой)", cx, float64(ly), menuW, 14, colDim)
-	}
-	rows := (u.H - ly - 150) / 38
-	if rows > 10 {
-		rows = 10
-	}
-	if rows < 3 {
-		rows = 3
-	}
-	for i, f := range g.saves {
-		if i >= rows {
-			break
-		}
-		if u.Button(cx-menuW/2+10, ly+i*38, menuW-170, 32, fitText(saveLabel(f), 14, float64(menuW-190))) {
-			g.loadSave(f, false)
-		}
-		if u.Button(cx+menuW/2-150, ly+i*38, 100, 32, "без сети") {
-			g.loadSave(f, true)
-		}
-		del := "×"
-		if g.delArm == f {
-			del = "?"
-		}
-		if u.ButtonState(cx+menuW/2-44, ly+i*38, 34, 32, del, g.delArm == f, true) {
-			if g.delArm == f {
-				deleteSave(f)
-				g.delArm = ""
-				g.saves = g.listSaves()
-			} else {
-				g.delArm = f
-			}
-		}
-		u.Tooltip(cx+menuW/2-44, ly+i*38, 34, 32, "Удалить сохранение (нажмите ещё раз, чтобы подтвердить)")
-	}
-	by := ly + rows*38 + 14
-	if u.Button(cx-100, by, 200, 42, "Назад") {
-		g.scene = sceneMenu
-	}
-	g.menuError(cx, by+58)
-}
-
 func (g *Game) loadSave(path string, sandbox bool) {
 	w, err := sim.Load(path, g.cat, g.m)
 	if err != nil {
@@ -730,7 +438,7 @@ func (g *Game) loadSave(path string, sandbox bool) {
 	}
 	port, err := strconv.Atoi(strings.TrimSpace(g.portField.Text))
 	if err != nil {
-		g.menuErr = "Неверный порт"
+		g.menuErr = "Неверный порт: нужно число от 1 до 65535"
 		return
 	}
 	h, err := netplay.NewHost(w, g.menuSide, port, g.dataHash)
@@ -750,7 +458,7 @@ func (g *Game) startGame(s netplay.Session) {
 	g.mode = modeNone
 	g.evSeen, g.evInit = 0, false
 	g.autoNext, g.delArm = 0, ""
-	g.helpStart, g.helpPinned, g.helpOpen = time.Now(), false, true
+	g.helpOpen = false
 	g.tutInit, g.tutOpen = false, false
 	g.mm = miniMap{}
 	g.victoryHidden = false

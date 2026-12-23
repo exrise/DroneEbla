@@ -39,42 +39,39 @@ var victoryRows = []victoryRow{
 func (g *Game) drawVictory() {
 	u := &g.ui
 	v := g.view
-	if g.victoryHidden {
-		g.drawVictoryTab()
-		return
-	}
-	w := 640.0
-	h := math.Min(float64(u.H)-24, 540)
-	x, y := float64(u.W)/2-w/2, float64(u.H)/2-h/2
-	u.Panel(int(x), int(y), int(w), int(h))
-	title, c := "ПОРАЖЕНИЕ", colBad
+	w := 700.0
+	h := math.Min(float64(u.H)-24, 610)
+	x, y := math.Round(float64(u.W)/2-w/2), math.Round(float64(u.H)/2-h/2)
+	g.glassPrep(u.screen)
+	fillRect(u.screen, 0, 0, float64(u.W), float64(u.H), color.RGBA{4, 6, 8, 130})
+	u.PanelT(int(x), int(y), int(w), int(h), 0.9)
+	title, c, icon := "Поражение", colBad, rune(icFlag)
 	if v.Winner == v.Side {
-		title, c = "ПОБЕДА", colGood
+		title, c, icon = "Победа", colAccent, icTrophy
 	}
-	drawBold(u.screen, title, x+w/2, y+22, 34, c, 1)
-	ly := y + 72
-	for _, l := range wrap(v.WinReason, 16, w-40) {
-		drawText(u.screen, l, x+w/2, ly, 16, colText, 1)
-		ly += 22
-	}
+	drawIcon(u.screen, icon, x+56, y+58, 46, c)
+	drawDisplay(u.screen, title, x+96, y+22, 44, c, 0)
 	dur := "Партия длилась " + fmtMin(v.Time)
 	if v.PrepEnd > 0 && v.Time > v.PrepEnd {
 		dur += ", из них война — " + fmtMin(v.Time-v.PrepEnd)
 	}
-	drawText(u.screen, dur, x+w/2, ly+2, 14, colDim, 1)
-	ly += 36
-	btnY := y + h - 52
+	drawText(u.screen, dur, x+97, y+78, 13, colDim, 0)
+	ly := y + 112
+	for _, l := range wrap(v.WinReason, 16, w-64) {
+		drawText(u.screen, l, x+32, ly, 16, colText, 0)
+		ly += 22
+	}
+	ly += 12
+	btnY := y + h - 66
 	if f := v.Final; f != nil {
 		g.drawVictoryTable(x, ly, w, btnY-10, f)
 	}
-	const bw = 200
-	if u.Button(int(x+w/2)-bw-8, int(btnY), bw, 34, "Смотреть карту") {
+	if u.ActionButton(btnPlain, int(x)+32, int(btnY), int(w)/2-38, 46, icMap2, "Смотреть карту", true) {
 		g.victoryHidden = true
 	}
-	if u.Button(int(x+w/2)+8, int(btnY), bw, 34, "В главное меню") {
+	if u.ActionButton(btnPrimary, int(x+w/2)+6, int(btnY), int(w)/2-38, 46, icDoorExit, "В главное меню", true) {
 		g.leaveGame()
 	}
-	u.blockUI(int(x), int(y), int(w), int(h))
 }
 
 // drawVictoryTable рисует таблицу счётчиков в прямоугольнике от top до bottom.
@@ -105,15 +102,12 @@ func (g *Game) drawVictoryTable(x, top, w, bottom float64, f *sim.FinalStats) {
 func (g *Game) drawVictoryTab() {
 	u := &g.ui
 	const label = "Итоги партии"
-	w := textWidth(label, 14) + 40
-	cx := float64(g.cam.X) + float64(g.cam.W)/2
-	y := float64(topH + 50) // под панелью кнопок слоёв
+	w := chipW(label)
+	x, y := (g.leftEdge()+u.W-w)/2, topH+56 // под слоями карты
 	if g.sess != nil && g.sess.Status() != "" {
-		y += 40 // ниже плашки состояния связи
+		y += 44 // ниже плашки состояния связи
 	}
-	u.Panel(int(cx-w/2)-6, int(y)-5, int(w)+12, 40)
-	u.blockUI(int(cx-w/2)-6, int(y)-5, int(w)+12, 40)
-	if u.Button(int(cx-w/2), int(y), int(w), 30, label) {
+	if u.chip(x, y, w, icTrophy, label) {
 		g.victoryHidden = false
 	}
 }
@@ -129,19 +123,4 @@ func (g *Game) surrenderState() (show, ok bool, why string) {
 		return true, false, netplay.SurrenderTeamMsg
 	}
 	return true, true, ""
-}
-
-// drawSurrenderConfirm — подтверждение капитуляции.
-func (g *Game) drawSurrenderConfirm(cx, y, bw int) {
-	u := &g.ui
-	y = int(g.centerText("Партия будет проиграна: победа достанется противнику. Отменить это нельзя.", cx, float64(y), 560, 15, colText)) + 12
-	if u.Button(cx-bw/2, y, bw, 42, "Сдаться") {
-		g.send(sim.Command{Kind: sim.CmdSurrender})
-		g.setGameMenu(false)
-		return
-	}
-	y += 50
-	if u.Button(cx-bw/2, y, bw, 42, "Отмена") {
-		g.menuPage = 0
-	}
 }

@@ -66,8 +66,9 @@ func TestSaveOnExit(t *testing.T) {
 	if !ok || !meta.Exit || meta.Mode != modeNameSolo || meta.Version == "" {
 		t.Errorf("описание сохранения: %+v ok=%v", meta, ok)
 	}
-	if !strings.HasPrefix(saveLabel(p), "При выходе") {
-		t.Errorf("подпись: %q", saveLabel(p))
+	g.refreshSaves()
+	if s := g.saves[0]; s.kind() != "При выходе" || !strings.HasPrefix(saveLabel(p), "День 1") {
+		t.Errorf("подпись: %q, %q", s.kind(), saveLabel(p))
 	}
 	os.Remove(p)
 	g.view.Winner = 0 // партия окончена

@@ -19,25 +19,9 @@ import (
 	"github.com/exrise/droneebla/internal/clipboard"
 )
 
-// Палитра.
 var (
-	colPanel     = color.RGBA{24, 28, 34, 236}
-	colPanel2    = color.RGBA{36, 42, 50, 245}
-	colBorder    = color.RGBA{70, 80, 92, 255}
-	colText      = color.RGBA{230, 230, 228, 255}
-	colDim       = color.RGBA{198, 205, 216, 255}
-	colAccent    = color.RGBA{217, 164, 65, 255}
-	colGood      = color.RGBA{110, 190, 110, 255}
-	colBad       = color.RGBA{255, 128, 116, 255}
-	colWarn      = color.RGBA{235, 190, 70, 255}
-	colButton    = color.RGBA{52, 60, 72, 255}
-	colButtonHi  = color.RGBA{72, 84, 100, 255}
-	colButtonOn  = color.RGBA{64, 100, 150, 255}
-	colButtonOff = color.RGBA{40, 44, 50, 255}
-	colButtonPrs = color.RGBA{46, 76, 118, 255} // зажата или только что нажата
-	colRU        = color.RGBA{192, 57, 43, 255}
-	colUA        = color.RGBA{46, 90, 172, 255}
-	colMapText   = color.RGBA{40, 36, 30, 255}
+	colRU = color.RGBA{192, 57, 43, 255}
+	colUA = color.RGBA{46, 90, 172, 255}
 )
 
 // sideText — светлый оттенок цвета стороны для текста на тёмном стекле.
@@ -120,6 +104,7 @@ type input struct {
 	tick       int
 	chars      []rune // введённые за тики с прошлого кадра символы
 	backspace  int    // нажатия Backspace (с автоповтором) с прошлого кадра
+	enter      bool   // нажат Enter: главное действие экрана меню
 	pasteReq   bool   // нажато Ctrl+V или Shift+Insert: поле с фокусом вставит текст из буфера обмена
 }
 
@@ -362,7 +347,6 @@ func (u *UI) Button(x, y, w, h int, label string) bool {
 
 // ButtonState — кнопка с состоянием «включено» и «доступна».
 func (u *UI) ButtonState(x, y, w, h int, label string, on, enabled bool) bool {
-	hover := u.mouseIn(x, y, w, h)
 	size := 14.0
 	if h < 22 {
 		size = 12
@@ -373,62 +357,16 @@ func (u *UI) ButtonState(x, y, w, h int, label string, on, enabled bool) bool {
 	for size > 10 && textWidth(label, size) > float64(w-8) {
 		size -= 0.5
 	}
-	tc := colText
-	if !enabled {
-		tc = colDim
-	}
-	// Нажатое состояние: пока кнопка зажата и недолго после клика. Срабатывание по-прежнему по нажатию.
-	press := enabled && ((hover && u.in.down && !u.in.consumed) ||
-		(u.flashR == image.Rect(x, y, x+w, y+h) && u.in.tick-u.flashT < flashTicks))
-	ty := float64(y) + float64(h)/2 - size*0.62
-	if press {
-		ty++
-	}
-	if u.on {
-		fill, rim, light := pillNormal, float32(0.35), float32(1)
-		switch {
-		case !enabled:
-			fill, rim, light = pillOff, 0.15, 0
-		case press:
-			fill, rim, light = pillPress, 1, 0
-		case on:
-			fill, rim = pillOn, 0.9
-		case hover:
-			fill, rim = pillHover, 0.6
-		}
-		u.pill(float32(x), float32(y), float32(w), float32(h), 10, fill, rim, [3]float32{1, 1, 1}, light)
-		if on && enabled {
-			tc = color.RGBA{255, 255, 255, 255}
-		}
-	} else {
-		c := colButton
-		switch {
-		case !enabled:
-			c = colButtonOff
-		case press:
-			c = colButtonPrs
-		case on:
-			c = colButtonOn
-		case hover:
-			c = colButtonHi
-		}
-		fillRect(u.screen, float64(x), float64(y), float64(w), float64(h), c)
-		strokeRect(u.screen, float64(x), float64(y), float64(w), float64(h), colBorder, 1)
-	}
+	s, dy, hit := u.btn(btnPlain, x, y, w, h, on, enabled)
 	lbl := fitText(label, size, float64(w-8))
 	if lbl != label {
 		auditReport("кнопка обрезана", label, textWidth(label, size), float64(w-8))
 	}
-	drawText(u.screen, lbl, float64(x+w/2), ty, size, tc, 1)
-	if !enabled {
-		return false
-	}
-	if u.clicked(x, y, w, h) {
-		u.flashR, u.flashT = image.Rect(x, y, x+w, y+h), u.in.tick
-		return true
-	}
-	return false
+	drawText(u.screen, lbl, float64(x)+float64(w)/2, float64(y)+float64(h)/2-size*0.605+dy, size, s.text, 1)
+	return hit
 }
+
+func image4(x, y, w, h int) image.Rectangle { return image.Rect(x, y, x+w, y+h) }
 
 // fitText обрезает строку под ширину.
 func fitText(s string, size, w float64) string {
@@ -448,17 +386,10 @@ func fitText(s string, size, w float64) string {
 // Bar — полоса прогресса.
 func (u *UI) Bar(x, y, w, h int, frac float64, c color.Color) {
 	frac = math.Max(0, math.Min(1, frac))
-	if u.on {
-		u.pill(float32(x), float32(y), float32(w), float32(h), 6, pillDark, 0.25, [3]float32{1, 1, 1}, 0)
-		if fw := float64(w) * frac; fw >= 2 {
-			r, g, b, _ := c.RGBA()
-			u.pill(float32(x), float32(y), float32(fw), float32(h), 6, [4]float32{float32(r) / 0xffff, float32(g) / 0xffff, float32(b) / 0xffff, 0.95}, 0.3, [3]float32{1, 1, 1}, 1)
-		}
-		return
+	fillRect(u.screen, float64(x), float64(y), float64(w), float64(h), color.RGBA{30, 30, 30, 30})
+	if fw := float64(w) * frac; fw >= 1 {
+		fillRect(u.screen, float64(x), float64(y), fw, float64(h), c)
 	}
-	fillRect(u.screen, float64(x), float64(y), float64(w), float64(h), color.RGBA{20, 20, 24, 255})
-	fillRect(u.screen, float64(x), float64(y), float64(w)*frac, float64(h), c)
-	strokeRect(u.screen, float64(x), float64(y), float64(w), float64(h), colBorder, 1)
 }
 
 // Panel — фон панели (стеклянная плашка или плоский фон).
@@ -468,7 +399,7 @@ func (u *UI) Panel(x, y, w, h int) { u.PanelT(x, y, w, h, 0.8) }
 func (u *UI) PanelT(x, y, w, h int, tint float32) {
 	auditRect(float64(x), float64(y), float64(w), float64(h))
 	if u.on {
-		u.glassPanel(float32(x), float32(y), float32(w), float32(h), 24, tint)
+		u.glassPanel(float32(x), float32(y), float32(w), float32(h), radPanel, tint)
 	} else {
 		fillRect(u.screen, float64(x), float64(y), float64(w), float64(h), colPanel)
 		strokeRect(u.screen, float64(x), float64(y), float64(w), float64(h), colBorder, 1)
@@ -517,20 +448,14 @@ func (u *UI) drawTooltip() {
 	h := float64(len(lines))*17 + 8
 	x := float64(u.in.mx + 16)
 	y := float64(u.in.my + 16)
-	if x+w+12 > float64(u.W) {
-		x = float64(u.W) - w - 12
+	if x+w+24 > float64(u.W) {
+		x = float64(u.W) - w - 24
 	}
 	if y+h > float64(u.H) {
 		y = float64(u.in.my) - h - 4
 	}
 	auditRect(x, y, w+16, h+4) // подсказка — своя рамка, а не последняя панель
-	if u.on {
-		u.pill(float32(x), float32(y), float32(w+16), float32(h+4), 10, [4]float32{0.04, 0.055, 0.08, 0.93 * float32(k)}, 0.5*float32(k), [3]float32{1, 1, 1}, 0.4*float32(k))
-	} else {
-		a := uint8(255 * k)
-		fillRect(u.screen, x, y, w+12, h, withAlpha(color.RGBA{14, 16, 20, 245}, uint8(245*k)))
-		strokeRect(u.screen, x, y, w+12, h, withAlpha(colAccent, a), 1)
-	}
+	u.box(x, y, w+16, h+4, radBox, [4]float32{0.035, 0.045, 0.055, 0.97 * float32(k)}, [4]float32{1, 1, 1, 0.22 * float32(k)})
 	for i, l := range lines {
 		drawText(u.screen, l, x+8, y+5+float64(i)*17, 13, withAlpha(colText, uint8(255*k)), 0)
 	}
@@ -601,26 +526,19 @@ func (t *TextField) Draw(u *UI, x, y, w, h int) {
 			t.paste(clipboard.Text())
 		}
 	}
-	if u.on {
-		rc := [3]float32{1, 1, 1}
-		rim := float32(0.3)
-		if t.Focused {
-			rc, rim = [3]float32{0.92, 0.66, 0.24}, 0.95
-		}
-		u.pill(float32(x), float32(y), float32(w), float32(h), 10, pillDark, rim, rc, 0)
-	} else {
-		fillRect(u.screen, float64(x), float64(y), float64(w), float64(h), color.RGBA{14, 16, 20, 255})
-		bc := colBorder
-		if t.Focused {
-			bc = colAccent
-		}
-		strokeRect(u.screen, float64(x), float64(y), float64(w), float64(h), bc, 1)
+	rim := [4]float32{1, 1, 1, 0.2}
+	switch {
+	case t.Focused:
+		rim = rgba4(colAccent, 0.95)
+	case u.mouseIn(x, y, w, h):
+		rim[3] = 0.4
 	}
+	u.box(float64(x), float64(y), float64(w), float64(h), radBox, [4]float32{0, 0, 0, 0.42}, rim)
 	s := t.Text
 	if t.Focused && (u.in.tick/30)%2 == 0 {
 		s += "|"
 	}
-	drawText(u.screen, s, float64(x+6), float64(y)+float64(h)/2-9, 15, colText, 0)
+	drawText(u.screen, s, float64(x+10), float64(y)+float64(h)/2-9, 15, colText, 0)
 }
 
 var keyHeld = map[ebiten.Key]int{}
@@ -656,33 +574,21 @@ func triangle(dst *ebiten.Image, x1, y1, x2, y2, x3, y3 float64, c color.Color) 
 	dst.DrawTriangles32(vs, []uint32{0, 1, 2}, whitePix, op)
 }
 
-// plate — плашка для уведомлений и подсказок: тёмное стекло с цветной кромкой (в плоском стиле — рамка).
-func (u *UI) plate(x, y, w, h float64, flat, rim color.RGBA) {
+// plate — плашка для уведомлений и состояния связи: тёмная подложка с рамкой цвета rim.
+func (u *UI) plate(x, y, w, h float64, rim color.RGBA) {
 	auditRect(x, y, w, h)
-	if u.on {
-		u.pill(float32(x), float32(y), float32(w), float32(h), 14, [4]float32{0.04, 0.055, 0.08, 0.88},
-			0.9, [3]float32{float32(rim.R) / 255, float32(rim.G) / 255, float32(rim.B) / 255}, 0.4)
-		return
-	}
-	fillRect(u.screen, x, y, w, h, flat)
-	strokeRect(u.screen, x, y, w, h, rim, 1)
+	u.box(x, y, w, h, radBox, [4]float32{0.045, 0.058, 0.07, 0.94}, rgba4(rim, 0.6))
 }
 
-// card — карточка внутри панели: лёгкая светлая плашка (в плоском стиле — тёмная заливка).
+// card — карточка внутри панели: чуть светлее подложки, рамка цвета rim; strong 0…1 — насколько она выделена.
 func (u *UI) card(x, y, w, h float64, rim color.RGBA, strong float32) {
 	auditRect(x, y, w, h)
-	if u.on {
-		u.pill(float32(x), float32(y), float32(w), float32(h), 16, [4]float32{1, 1, 1, 0.06 + 0.04*strong},
-			0.35+0.6*strong, [3]float32{float32(rim.R) / 255, float32(rim.G) / 255, float32(rim.B) / 255}, 1)
-		return
-	}
-	fillRect(u.screen, x, y, w, h, color.RGBA{30, 35, 42, 255})
-	strokeRect(u.screen, x, y, w, h, rim, 1)
+	u.box(x, y, w, h, radBox, [4]float32{1, 1, 1, 0.035 + 0.03*strong}, rgba4(rim, 0.14+0.5*strong))
 }
 
 // rowHi — подсветка строки списка под курсором.
 func (u *UI) rowHi(x, y, w, h float64) {
-	fillRect(u.screen, x, y, w, h, color.RGBA{34, 34, 34, 34})
+	fillRect(u.screen, x, y, w, h, color.RGBA{24, 24, 24, 24})
 }
 
 // Slider — горизонтальный ползунок 0…1; возвращает новое значение и признак изменения.
@@ -706,19 +612,13 @@ func (u *UI) Slider(id string, x, y, w, h int, v float64) (float64, bool) {
 	ty := float64(y + h/2)
 	kx := float64(x+pad) + v*float64(w-2*pad)
 	// дорожка и заполненная часть
-	if u.on {
-		u.pill(float32(x), float32(ty-3), float32(w), 6, 3, [4]float32{1, 1, 1, 0.16}, 0.3, [3]float32{1, 1, 1}, 0)
-		u.pill(float32(x), float32(ty-3), float32(kx-float64(x)), 6, 3, pillOn, 0.3, [3]float32{1, 1, 1}, 0)
-	} else {
-		fillRect(u.screen, float64(x), ty-3, float64(w), 6, colButton)
-		fillRect(u.screen, float64(x), ty-3, kx-float64(x), 6, colButtonOn)
-	}
+	fillRect(u.screen, float64(x), ty-2, float64(w), 4, color.RGBA{44, 44, 44, 44})
+	fillRect(u.screen, float64(x), ty-2, kx-float64(x), 4, colAccent)
 	r := 8.0
 	if u.drag == id || u.mouseIn(x, y, w, h) {
 		r = 9
 	}
-	disc(u.screen, kx, ty, r, color.RGBA{245, 240, 225, 255})
-	circle(u.screen, kx, ty, r, color.RGBA{0, 0, 0, 90}, 1)
+	u.box(kx-r, ty-r, 2*r, 2*r, radBox, rgba4(colText, 1), [4]float32{0, 0, 0, 0.35})
 	return v, changed
 }
 

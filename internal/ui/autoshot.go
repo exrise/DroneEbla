@@ -70,6 +70,10 @@ func (g *Game) autoShotStep(screen *ebiten.Image) {
 		g.autoSettings(screen)
 		return
 	}
+	if os.Getenv("DRONEEBLA_MENU") != "" {
+		g.autoMenu(screen)
+		return
+	}
 	if os.Getenv("DRONEEBLA_LOBBY") != "" {
 		g.autoLobby(screen)
 		return
@@ -239,7 +243,7 @@ func (g *Game) autoSolo(screen *ebiten.Image) {
 	switch a.step {
 	case 0:
 		g.save(screen, "s0_menu")
-		g.scene = sceneSolo
+		g.openScene(sceneSolo)
 	case 2:
 		g.save(screen, "s1_setup")
 		g.startGame(netplay.NewSolo(sim.New(g.cat, g.m, true), 0))
@@ -357,10 +361,62 @@ func (g *Game) autoTutorial(screen *ebiten.Image) {
 		g.tutOpen = false
 	case 17:
 		g.save(screen, "t3_collapsed")
-		g.helpOpen, g.helpPinned = true, true
+		g.helpOpen = true
 	case 20:
-		g.save(screen, "t4_help_with_button")
+		g.save(screen, "t4_keys")
 		os.Exit(0)
+	}
+	a.step++
+}
+
+// autoMenu — экраны меню (DRONEEBLA_MENU=1): партия сохраняется несколько раз, затем снимается каждый экран
+// с «Продолжить», списком сохранений, подтверждением удаления, ошибкой и всеми разделами настроек.
+func (g *Game) autoMenu(screen *ebiten.Image) {
+	a := g.auto
+	shots := []struct {
+		name string
+		set  func()
+	}{
+		{"m0_menu", func() {}},
+		{"m1_menu_keys", func() { g.navStep(1); g.navStep(1) }},
+		{"m2_connect", func() { g.nav.keys = false; g.openScene(sceneConnect) }},
+		{"m3_connect_error", func() {
+			g.menuErr = "Не удалось подключиться: dial tcp 26.0.0.1:27960: connection refused"
+		}},
+		{"m4_host", func() { g.openScene(sceneHostSetup) }},
+		{"m5_sandbox", func() { g.openScene(sceneSandbox) }},
+		{"m6_load", func() { g.openScene(sceneLoad) }},
+		{"m7_load_delete", func() { g.delArm = g.saveSel }},
+		{"m8_set_ui", func() { g.openScene(sceneSettings); g.setPage = setPageUI }},
+		{"m9_set_keys", func() { g.setPage = setPageKeys }},
+		{"m10_set_net", func() { g.setPage = setPageNet }},
+		{"m11_notice", func() {
+			g.openScene(sceneMenu)
+			g.Notice("Файлы data обновлены до версии игры. Прежние лежат рядом, в папке data_backup.")
+		}},
+	}
+	switch {
+	case a.step == 0:
+		h := netplay.NewSolo(sim.New(g.cat, g.m, true), 0)
+		g.startGame(h)
+	case a.step == 4:
+		for i := 0; i < 9; i++ {
+			g.sess.(*netplay.Host).Advance(200, nil)
+			g.quickSave()
+			g.autoNext = 0
+		}
+		g.saveOnExit()
+		g.leaveGame()
+		g.toasts = nil
+		g.contInit = false
+	case a.step >= 6 && (a.step-6)%4 == 0:
+		if i := (a.step - 6) / 4; i < len(shots) {
+			shots[i].set()
+		} else {
+			os.Exit(0)
+		}
+	case a.step >= 6 && (a.step-6)%4 == 3:
+		g.save(screen, shots[(a.step-6)/4].name)
 	}
 	a.step++
 }
@@ -398,7 +454,7 @@ func (g *Game) autoSettings(screen *ebiten.Image) {
 	switch a.step {
 	case 0:
 		g.save(screen, "c0_menu")
-		g.scene = sceneSettings
+		g.openScene(sceneSettings)
 	case 3:
 		g.save(screen, "c1_settings")
 		g.setScale(0.75)

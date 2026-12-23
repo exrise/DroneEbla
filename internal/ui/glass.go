@@ -7,11 +7,10 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 )
 
-// Стиль «жидкое стекло». Панели рисуются шейдером: под ними размытая копия уже нарисованной
-// сцены (карта или фон меню), у краёв — преломление с лёгкой дисперсией, тёмная подкраска для
-// читаемости текста, блик по кромке и тень. Кнопки, вкладки, поля и полосы — лёгкие «таблетки»
-// без размытия (только заливка и кромка), чтобы не нагружать видеокарту.
-// Включается клавишей F9 или кнопкой в главном меню; без шейдеров интерфейс плоский.
+// Полупрозрачные панели. Панель рисуется шейдером: под ней размытая копия уже нарисованной сцены (карта или
+// фон меню), поверх тёмная подкраска для читаемости текста, ровная рамка в одну единицу и мягкая тень.
+// Кнопки, поля и карточки — лёгкие «таблетки» без размытия (заливка и рамка), чтобы не нагружать видеокарту.
+// Выключается клавишей F9 или в настройках; без шейдеров интерфейс плоский.
 
 const blurKage = `//kage:unit pixels
 package main
@@ -49,9 +48,10 @@ func bg(pos vec2) vec3 {
 	return imageSrc0At(p).rgb
 }
 
-func Fragment(dst vec4, src vec2, color vec4) vec4 {
+func Fragment(dst vec4, src vec2, color vec4, custom vec4) vec4 {
 	// Вся геометрия — в логических единицах интерфейса, а сглаживание края — в физических пикселях.
-	lp := dst.xy / Scale
+	// Положение приходит с вершин: dst.xy на вспомогательных картинках сдвинут на место в атласе.
+	lp := custom.xy
 	half := Rect.zw * 0.5
 	p := lp - (Rect.xy + half)
 	d0 := sdSq(p, half, Radius)
@@ -61,19 +61,14 @@ func Fragment(dst vec4, src vec2, color vec4) vec4 {
 		sdSq(p+vec2(0, e), half, Radius)-sdSq(p-vec2(0, e), half, Radius))
 	d := d0 / max(length(n)*0.5, 0.35)
 	n = n / (length(n) + 0.0001)
-	shadow := (1 - smoothstep(0, 16, d)) * 0.30
+	shadow := (1 - smoothstep(0, 14, d)) * 0.28
 	if d > 0 {
 		return vec4(0, 0, 0, shadow) * step(0.001, shadow)
 	}
 	depth := -d
-	edge := 1 - smoothstep(0, 26, depth)
-	k := edge * edge * 22
-	col := vec3(bg(lp-n*k*1.00).r, bg(lp-n*k*1.12).g, bg(lp-n*k*1.25).b)
-	col = mix(col, Tint.rgb, Tint.a)
-	col += vec3(0.025) * (1 - clamp((lp.y-Rect.y)/Rect.w, 0, 1))
-	col += vec3(0.06) * (1 - smoothstep(0, 10, depth))
-	l := 0.5 + 0.5*dot(n, normalize(vec2(-0.55, -0.85)))
-	rim := (1 - smoothstep(0, 2.2, depth)) * (0.22 + 0.6*l)
+	col := mix(bg(lp), Tint.rgb, Tint.a)
+	// Рамка в одну единицу: ровная, чуть светлее сверху.
+	rim := (1 - smoothstep(0.7, 1.3, depth)) * (0.10 + 0.06*step(n.y, -0.5))
 	col += vec3(rim)
 	aa := clamp(0.5+depth*Scale, 0, 1)
 	return vec4(col*aa, aa) + vec4(0, 0, 0, shadow)*(1-aa)
@@ -89,13 +84,12 @@ var Radius float
 var Fill vec4
 var RimCol vec3
 var Rim float
-var Light float
 var Scale float
 
 //SD
 
-func Fragment(dst vec4, src vec2, color vec4) vec4 {
-	lp := dst.xy / Scale
+func Fragment(dst vec4, src vec2, color vec4, custom vec4) vec4 {
+	lp := custom.xy
 	half := Rect.zw * 0.5
 	p := lp - (Rect.xy + half)
 	d0 := sdSq(p, half, Radius)
@@ -104,66 +98,18 @@ func Fragment(dst vec4, src vec2, color vec4) vec4 {
 		sdSq(p+vec2(e, 0), half, Radius)-sdSq(p-vec2(e, 0), half, Radius),
 		sdSq(p+vec2(0, e), half, Radius)-sdSq(p-vec2(0, e), half, Radius))
 	d := d0 / max(length(n)*0.5, 0.35)
-	n = n / (length(n) + 0.0001)
 	aa := clamp(0.5-d*Scale, 0, 1)
 	if aa <= 0 {
 		return vec4(0)
 	}
 	depth := -d
-	g := 1 - clamp((lp.y-Rect.y)/Rect.w, 0, 1)
-	col := Fill.rgb + vec3(0.10)*g*Light
-	a := Fill.a + 0.06*g*Light
-	l := 0.5 + 0.5*dot(n, normalize(vec2(-0.5, -0.85)))
-	r := (1 - smoothstep(0, 1.4, depth)) * Rim * (0.35 + 0.65*l)
-	col = mix(col, RimCol, clamp(r, 0, 1))
-	a = clamp(a+r*0.7, 0, 1)
+	r := (1 - smoothstep(0.7, 1.3, depth)) * Rim
+	a := r + Fill.a*(1-r)
+	col := Fill.rgb
+	if a > 0 {
+		col = (RimCol*r + Fill.rgb*Fill.a*(1-r)) / a
+	}
 	return vec4(col*a*aa, a*aa)
-}
-`
-
-// Анимированный фон меню: тёмный градиент, слева флаг Украины, справа флаг
-// России. Полотнища слегка колышутся и растворяются к центру и краям экрана.
-const backdropKage = `//kage:unit pixels
-package main
-
-var Time float
-var Size vec2
-
-// wave — смещение полотна по вертикали и освещённость складок.
-func wave(x float, y float, ph float) vec2 {
-	a := 9.0*x - Time*1.1 + ph
-	b := 5.0*x + 3.0*y - Time*0.7 + ph*1.7
-	d := 0.022*sin(a) + 0.012*sin(b)
-	sh := 0.20*cos(a) + 0.10*cos(b)
-	return vec2(d, sh)
-}
-
-// band — 1 внутри полосы [a, b) с мягкими краями.
-func band(y float, a float, b float, e float) float {
-	return smoothstep(a-e, a+e, y) * (1 - smoothstep(b-e, b+e, y))
-}
-
-func Fragment(dst vec4, src vec2, color vec4) vec4 {
-	uv := dst.xy / Size
-	base := mix(vec3(0.045, 0.06, 0.095), vec3(0.085, 0.11, 0.17), uv.y)
-	e := 1.5 / Size.y
-	// Вертикальное затухание у верхнего и нижнего края.
-	vfade := smoothstep(0.0, 0.22, uv.y) * (1 - smoothstep(0.78, 1.0, uv.y))
-
-	// Украина: синий над жёлтым.
-	wl := wave(uv.x, uv.y, 0)
-	yl := uv.y + wl.x
-	ua := vec3(0.0, 0.34, 0.72)*band(yl, -1, 0.5, e) + vec3(1.0, 0.80, 0.0)*band(yl, 0.5, 2, e)
-	al := (1 - smoothstep(0.10, 0.46, uv.x)) * vfade * 0.50
-	col := mix(base, ua*(0.85+wl.y), al)
-
-	// Россия: белый, синий, красный.
-	wr := wave(1-uv.x, uv.y, 2.1)
-	yr := uv.y + wr.x
-	ru := vec3(0.90, 0.92, 0.95)*band(yr, -1, 1.0/3.0, e) + vec3(0.0, 0.22, 0.65)*band(yr, 1.0/3.0, 2.0/3.0, e) + vec3(0.84, 0.17, 0.12)*band(yr, 2.0/3.0, 2, e)
-	ar := smoothstep(0.54, 0.90, uv.x) * vfade * 0.50
-	col = mix(col, ru*(0.85+wr.y), ar)
-	return vec4(col, 1)
 }
 `
 
@@ -190,10 +136,10 @@ func withSquircle(src string) []byte {
 
 // glassFX — ресурсы эффекта.
 type glassFX struct {
-	blur, glass, pill, backdrop *ebiten.Shader
-	small, tmp                  *ebiten.Image
-	mid                         []*ebiten.Image
-	w, h                        int
+	blur, glass, pill *ebiten.Shader
+	small, tmp        *ebiten.Image
+	mid               []*ebiten.Image
+	w, h              int
 }
 
 // glassKey переключает стиль по F9.
@@ -212,36 +158,20 @@ func (g *Game) fxInit() {
 	}
 	if u.fx == nil {
 		fx := &glassFX{}
-		var errs [4]error
+		var errs [3]error
 		fx.blur, errs[0] = ebiten.NewShader([]byte(blurKage))
 		fx.glass, errs[1] = ebiten.NewShader(withSquircle(glassKage))
 		fx.pill, errs[2] = ebiten.NewShader(withSquircle(pillKage))
-		fx.backdrop, errs[3] = ebiten.NewShader([]byte(backdropKage))
 		for _, e := range errs {
 			if e != nil {
 				g.fxFailed, g.glass = true, false
-				g.toast("Стиль «стекло» не поддерживается этой видеокартой — включён обычный")
+				g.toast("Стиль «полупрозрачные панели» не поддерживается этой видеокартой — включён обычный")
 				return
 			}
 		}
 		u.fx = fx
 	}
 	u.on = true
-}
-
-// drawBackdrop рисует анимированный фон экранов без карты.
-func (g *Game) drawBackdrop(screen *ebiten.Image) {
-	u := &g.ui
-	if !u.on {
-		return
-	}
-	b := screen.Bounds()
-	op := &ebiten.DrawRectShaderOptions{}
-	op.Uniforms = map[string]any{
-		"Time": float32(u.in.tick) / 60,
-		"Size": []float32{float32(b.Dx()), float32(b.Dy())},
-	}
-	screen.DrawRectShader(b.Dx(), b.Dy(), u.fx.backdrop, op)
 }
 
 // glassPrep готовит размытую копию уже нарисованной сцены; вызывается до панелей.
@@ -303,13 +233,13 @@ func (fx *glassFX) pass(dst, src *ebiten.Image, dx, dy float32) {
 
 var quadIdx = []uint16{0, 1, 2, 1, 2, 3}
 
+// quad — прямоугольник в логических координатах; они же уходят в шейдер (custom).
 func quad(x0, y0, x1, y1 float32) []ebiten.Vertex {
-	return []ebiten.Vertex{
-		{DstX: x0, DstY: y0, ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1},
-		{DstX: x1, DstY: y0, SrcX: 1, ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1},
-		{DstX: x0, DstY: y1, SrcY: 1, ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1},
-		{DstX: x1, DstY: y1, SrcX: 1, SrcY: 1, ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1},
+	k := float32(rs)
+	v := func(x, y float32) ebiten.Vertex {
+		return ebiten.Vertex{DstX: x * k, DstY: y * k, ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1, Custom0: x, Custom1: y}
 	}
+	return []ebiten.Vertex{v(x0, y0), v(x1, y0), v(x0, y1), v(x1, y1)}
 }
 
 // glassPanel рисует стеклянную панель; tintA — плотность тёмной подкраски (0.45…0.9).
@@ -328,25 +258,14 @@ func (u *UI) glassPanel(x, y, w, h, r, tintA float32) {
 	op.Uniforms = map[string]any{
 		"Rect":   []float32{x, y, w, h},
 		"Radius": r,
-		"Tint":   []float32{0.06, 0.08, 0.11, tintA},
+		"Tint":   []float32{0.05, 0.063, 0.076, tintA},
 		"Scale":  float32(rs),
 	}
-	k := float32(rs)
-	u.screen.DrawTrianglesShader(quad((x-m)*k, (y-m)*k, (x+w+m)*k, (y+h+m)*k), quadIdx, fx.glass, op)
+	u.screen.DrawTrianglesShader(quad(x-m, y-m, x+w+m, y+h+m), quadIdx, fx.glass, op)
 }
 
-// Заливки «таблеток».
-var (
-	pillNormal = [4]float32{1, 1, 1, 0.10}
-	pillHover  = [4]float32{1, 1, 1, 0.19}
-	pillOn     = [4]float32{0.45, 0.62, 0.92, 0.55}
-	pillOff    = [4]float32{1, 1, 1, 0.04}
-	pillPress  = [4]float32{0.30, 0.46, 0.82, 0.62} // кнопка зажата или только что нажата
-	pillDark   = [4]float32{0.02, 0.03, 0.05, 0.55}
-)
-
-// pill рисует лёгкую «таблетку»: fill — заливка (rgba), rim — сила кромки, light — верхний блик.
-func (u *UI) pill(x, y, w, h, r float32, fill [4]float32, rim float32, rimCol [3]float32, light float32) {
+// pill рисует лёгкую «таблетку»: fill — заливка (rgba), rim — непрозрачность рамки в одну единицу.
+func (u *UI) pill(x, y, w, h, r float32, fill [4]float32, rim float32, rimCol [3]float32) {
 	fx := u.fx
 	if fx == nil {
 		return
@@ -361,9 +280,8 @@ func (u *UI) pill(x, y, w, h, r float32, fill [4]float32, rim float32, rimCol [3
 		"Fill":   fill[:],
 		"RimCol": rimCol[:],
 		"Rim":    rim,
-		"Light":  light,
 		"Scale":  float32(rs),
 	}
-	k := float32(rs)
-	u.screen.DrawTrianglesShader(quad(x*k-1, y*k-1, (x+w)*k+1, (y+h)*k+1), quadIdx, fx.pill, op)
+	e := 1 / float32(rs) // пиксель на сглаживание края
+	u.screen.DrawTrianglesShader(quad(x-e, y-e, x+w+e, y+h+e), quadIdx, fx.pill, op)
 }

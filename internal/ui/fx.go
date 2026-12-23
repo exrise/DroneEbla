@@ -352,7 +352,7 @@ func (g *Game) drawShot(dst *ebiten.Image, a *shotAnim, t, alpha, flash float64,
 	}
 	if flash >= 0 {
 		fa := uint8(180 * (1 - flash))
-		circle(dst, tx, ty, (2+5*flash)*k, withAlpha(colWarn, fa), 1)
+		circle(dst, tx, ty, (2+5*flash)*k, withAlpha(mapWarn, fa), 1)
 		if flash < 0.4 {
 			disc(dst, tx, ty, 1.5*k, withAlpha(color.RGBA{255, 255, 255, 255}, uint8(200*(1-flash/0.4))))
 		}

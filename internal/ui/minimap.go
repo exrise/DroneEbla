@@ -19,7 +19,6 @@ import (
 
 const (
 	mmPad        = 3                      // поле панели вокруг картинки
-	mmBtnW       = 112                    // ширина кнопки свёрнутого состояния
 	mmMarkLife   = 10 * time.Second       // сколько живёт отметка события
 	mmRebuildGap = 250 * time.Millisecond // перестраивать картинку при смене слоёв не чаще
 	mmMarkMax    = 12
@@ -103,12 +102,13 @@ func (g *Game) drawMinimap() {
 	u := &g.ui
 	v := g.view
 	if g.set.MinimapOff {
-		bx, by := u.W-8-mmBtnW, topH+6
-		u.blockUI(bx, by, mmBtnW, 28)
-		if u.Button(bx, by, mmBtnW, 28, "Карта (M)") {
+		const label = "Миникарта"
+		bw := chipW(label)
+		bx, by := u.W-8-bw, topH+8
+		if u.chip(bx, by, bw, icMap2, label) {
 			g.toggleMinimap()
 		}
-		u.Tooltip(bx, by, mmBtnW, 28, "Показать миникарту. Клавиша M.")
+		u.Tooltip(bx, by, bw, chipH, "Показать миникарту (M)")
 		g.mm.drag = false
 		return
 	}
@@ -133,7 +133,7 @@ func (g *Game) drawMinimap() {
 	}
 
 	// Рамка видимой области (без закрытых панелями краёв).
-	x0, y0 := g.cam.ToWorld(math.Max(float64(g.cam.X), leftW), math.Max(float64(g.cam.Y), topH))
+	x0, y0 := g.cam.ToWorld(math.Max(float64(g.cam.X), float64(g.leftEdge())), math.Max(float64(g.cam.Y), topH))
 	x1, y1 := g.cam.ToWorld(float64(g.cam.X+g.cam.W), float64(g.cam.Y+g.cam.H))
 	ax, ay := toMini(x0, y0)
 	bx, by := toMini(x1, y1)

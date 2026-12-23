@@ -61,8 +61,13 @@ internal/sim/              симуляция (работает только у 
 internal/netplay/session.go  хост/клиент по TCP, интерфейс Session, песочница, одиночная игра (NewSolo, хук ИИ в loop)
 internal/ai/                 компьютерный противник: economy/front/strike/defense, читает только View стороны
 internal/ui/               интерфейс на Ebitengine
-  app.go                     Game, меню, сцены, ввод
-  gamescreen.go              главный экран: карта, объекты, верхняя панель, ввод по карте
+  app.go                     Game, сцены, ввод
+  menu.go                    главное меню, выбор стороны, сеть, загрузка; menubg.go — фон меню, logo.go — логотип
+  hud.go                     верхняя строка, столбик разделов, слои карты, сообщения, справка F1
+  gamemenu.go                меню партии, подтверждения выхода и сдачи
+  settings.go, settingsui.go настройки: данные и масштаб; экран настроек и таблица клавиш
+  theme.go, iconset.go       палитра, заголовки, кнопки и другие элементы; коды значков шрифта icons.ttf
+  gamescreen.go              главный экран: карта, объекты, ввод по карте
   panels.go                  левая панель: вкладки Фронт, Госзаказ, Арсенал (строки кликабельны: клик по кругу выбирает юниты и источники пуска, ближайшие к центру экрана), Стройка, Наука, Импорт, Разведка, Журнал
   info.go                    правая панель: выбранный объект, планировщик удара
   mapview.go                 тайловые слои поверх карты: владение, туман, фронт, энергия, месторождения
@@ -70,7 +75,7 @@ internal/ui/               интерфейс на Ebitengine
   widgets.go                 примитивы рисования, кнопки, текст
   autoshot.go                отладка: DRONEEBLA_SHOT=<папка> делает скриншоты без монитора
   minimap.go                 миникарта справа вверху (клик/перетаскивание — перелёт камеры, M — свернуть)
-  tutorial.go                чек-лист «Первые шаги» (слот справа внизу вместе с подсказкой F1)
+  tutorial.go                чек-лист «Первые шаги» (справа внизу)
   victory.go                 экран итогов, «Итоги партии», «Сдаться» с подтверждением
   saves.go                   сохранения, автосейв, «Продолжить», сохранение при выходе и падении
 docs/GDD.md                дизайн-документ: правила и все решения
@@ -135,7 +140,7 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsg
 - **Пересборка карты**: `go run ./cmd/mapbake -ne <папка с ne_10m_*.geojson>`. Нужные слои Natural Earth (`admin_0_countries`, `admin_1_states_provinces`, `lakes`, `populated_places`, `railroads`, `roads`, `rivers_lake_centerlines`) скачиваются с `raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/` (другие хосты в песочнице закрыты). Границы бокса, месторождения и линия соприкосновения на 23.02.2022 — константы в начале `cmd/mapbake/main.go`.
 - Превью карты: `MAP_PREVIEW=out.png go test ./internal/world -run Preview`.
 - Старые сохранения несовместимы при смене размера карты (`sim.Load` отклоняет с понятным сообщением).
-- Коммиты — в локальный `master` (пуша нет). После правок кода принято пересобирать `release/Attrition.exe`. Файлы `release/saves`, `logs`, `data`, `settings.json`, `backup_*` и сам exe в git не входят (`.gitignore`). Отладочные переменные: `DRONEEBLA_DIR` (рабочая папка), `_SHOT/_SOLO/_LOBBY/_SETTINGS/_EXIT/_VICTORY/_TUTORIAL/_PERF/_AUDIT/_FX/_FLAT` (автоскрины, см. `autoshot.go`), `DRONEEBLA_CRASHTEST` (искусственная паника), `DRONEEBLA_NODIALOG` (без окна об ошибке).
+- Коммиты — в локальный `master` (пуша нет). После правок кода принято пересобирать `release/Attrition.exe`. Файлы `release/saves`, `logs`, `data`, `settings.json`, `backup_*` и сам exe в git не входят (`.gitignore`). Отладочные переменные: `DRONEEBLA_DIR` (рабочая папка), `_SHOT/_SOLO/_LOBBY/_SETTINGS/_MENU/_EXIT/_VICTORY/_TUTORIAL/_PERF/_AUDIT/_FX/_FLAT` (автоскрины, см. `autoshot.go`), `DRONEEBLA_CRASHTEST` (искусственная паника), `DRONEEBLA_NODIALOG` (без окна об ошибке).
 
 ## 7. Подводные камни, которые уже встречались
 
@@ -171,7 +176,7 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsg
 
 ## Обновления блока D (интерфейс)
 - `Side.PostureDir [3]int` + `PostureSet` (миграция в `Side.ensure`), `Command.Count` у `CmdPosture`: 0 — все направления, 1–3 — направление. `View.Posture [3]int`. `netplay.Version = 21` (21: `Side.Stats`, `View.Stats` — свои счётчики партии без сведений, известных только разведкой, и `View.Final` — счётчики обеих сторон только при `Winner >= 0`, экран итогов и «Сдаться»; хост отклоняет `CmdSurrender` от стороны с несколькими людьми; 20: имена игроков `Hello.Name`/`LobbyPlayer.Name`; 19: `View.EscSide/Escalation/EscLevel`, `MissionView.Group`; 18: `Direction.Reserve` — резерв узкого фронта; 17: `ShotView.T0`; 16: `View.Shots` — перехватчики ПВО для отрисовки (`sim.Shot`, `ui/fx.go`), `View.HiddenCap/SurplusSold`, `Msg.Voice` — голосовые комментарии кусками по 64 КБ (`netplay/voice.go`, `internal/voice` — запись WinMM без cgo, `internal/stt` — клиент whisper.cpp `/inference`, F8; настройки `whisper_url`, `voice_max_sec`); версия 3: линейки версий, `Direction.FPVPow`; 5: мультиплеер до 6 игроков, лобби; 6: санкции в `View`; 7: карта до 61.5° с. ш., небо Европы `airspace` в `View`; 8: боты в лобби, `LobbyState.Bots`; 9: путь юнитов по ж/д — `Unit.PathRail`, `Unit.PathWait`; 10: `CmdAutoImport`, `CmdKeepStock`, `CmdSell`, `CmdImport` с `Count`, `View.KeepStock/LowInterceptor/AutoImport`; 11: четыре направления фронта, `View.SameLayers` (неизменные слои карты не передаются), `View.Palantir/VictoryCities`, `CmdFireMode`, `CmdPalantir*`). Клиент автоматически переподключается (5 попыток, `Client.reconnect`), причина отключения пишется в сообщения хоста; запись с тайм-аутом 30 с и TCP keep-alive.
-- `ui/icons.go` (значки), `ui/hotkeys.go` (группы, F, скорость), настройки экрана — `ui/settings.go` (`Settings`, `settings.json`, `layoutScale`, экран настроек, меню партии; F11/Alt+Enter и Ctrl+±/0 — `settingsKeys`), `confirmStrike()` в `info.go`, поле ввода: символы собираются в `Update` (`input.collectTextInput`).
+- `ui/icons.go` (значки), `ui/hotkeys.go` (группы, F, скорость), настройки экрана — `ui/settings.go` (`Settings`, `settings.json`, `layoutScale`, экран настроек — `settingsui.go`, меню партии — `gamemenu.go`; F11/Alt+Enter и Ctrl+±/0 — `settingsKeys`), `confirmStrike()` в `info.go`, поле ввода: символы собираются в `Update` (`input.collectTextInput`).
 
 ## Обновления блока B (ПВО)
 - Перехват самолётами: `BuildingType.Intercept`, `Aircraft["fighter"]`, `Building.Busy`, `Engagement.Bld`, `sim/airdefense.go fighterIntercepts` и `underEnemyAD`; запасы `m_aam_ru/m_aam_ua`.
@@ -188,7 +193,7 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsg
 
 **Не включать `antialias=true` у `vector.*`** (константа `vecAA` в `widgets.go`): в Ebiten 2.10 на сцене партии это давало кучу 5 ГБ и кадр в сотни мс (так и получились «лаги и 8 ГБ ОЗУ» после перехода на родное разрешение); с `false` — 50 МБ и ~4 мс. Проверка — сценарий `DRONEEBLA_PERF=1` (куча по кадрам партии).
 
-**Проверка вёрстки.** `DRONEEBLA_AUDIT=1` (`ui/audit.go`): `Panel/plate/card` запоминают рамку, `drawText` сообщает, если строка выходит за правый край рамки, `ButtonState` — если подпись обрезана. Перед правками интерфейса прогонять сценарии автоскрина (`DRONEEBLA_SHOT`, `_SOLO`, `_LOBBY`, `_SETTINGS`) на 1280×720, 1600×900, 2560×1440: должно быть пусто.
+**Проверка вёрстки.** `DRONEEBLA_AUDIT=1` (`ui/audit.go`): `Panel/plate/card` запоминают рамку, `drawText` сообщает, если строка выходит за правый край рамки, `ButtonState` — если подпись обрезана. Перед правками интерфейса прогонять сценарии автоскрина (`DRONEEBLA_SHOT`, `_SOLO`, `_LOBBY`, `_SETTINGS`, `_MENU`, `_VICTORY`, `_TUTORIAL`) на 1280×720, 1600×900, 2560×1440: должно быть пусто.
 
 **ИИ.** `ai.json` → `smart: true/false` по сторонам. Умный режим (`internal/ai`): `economy.go` (`fleet`, `build` с `healthy`/`when`, закупки пачками, `mobilizeSmart`), `front.go` (`frontSmart`, `mainEffort`), `strike.go` (`massStrike` с накоплением залпа, `decoys`, `route` в обход зон ПВО, цели-юниты, `reachScale`), `ai.go` (состояние: пик людей, тренды, выдержки, EMA долетевших, штраф разведки). Стенд — `duel_test.go`, замеры по суткам; перед правкой бота сравнивать «умный против простого» (`DRONEEBLA_DUEL_LEGACY`) на нескольких зёрнах. Тесты: `TestRouteAvoidsAD`, `TestSmartFleetAndImports`, `TestDuelSmoke`.
 
@@ -202,6 +207,14 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-H windowsg
 - 4: `Host.View()` читает опубликованное представление без блокировки симуляции, детерминированный обход `map`, меньше мусора в `BuildView` (неизменные слои переиспользуются).
 - 5–7: исправления вёрстки (аудит `DRONEEBLA_AUDIT=1` на 1280×720, 1600×900, 2560×1440, стекло и FLAT), плавная камера с инерцией, прокрутка у края (`Settings.EdgeScroll`), состояния кнопок, миникарта (`Settings.MinimapOff`, клавиша M).
 - 8 (протокол 21): счётчики `Side.Stats`, экран итогов, «Сдаться» (в песочнице без противника нет; сторона с несколькими людьми сдаться не может).
-- 9: чек-лист «Первые шаги» (`internal/ui/tutorial.go`): 8 пунктов, отмечаются по состоянию `View` (`Placement`, `Stats.Launched`) и по приказам, прошедшим через `Game.send` (все приказы интерфейса идут через него, не через `g.sess.Send`); слот справа внизу делят чек-лист и подсказка F1; прогресс — `Settings.Tutorial` (маска), `TutorialDone`; сценарий автоскрина `DRONEEBLA_TUTORIAL`.
+- 9: чек-лист «Первые шаги» (`internal/ui/tutorial.go`): 8 пунктов, отмечаются по состоянию `View` (`Placement`, `Stats.Launched`) и по приказам, прошедшим через `Game.send` (все приказы интерфейса идут через него, не через `g.sess.Send`); чек-лист — справа внизу, подсказка F1 — отдельное окно (`hud.go`); прогресс — `Settings.Tutorial` (маска), `TutorialDone`; сценарий автоскрина `DRONEEBLA_TUTORIAL`.
 - 10: значок окна и ресурсы exe (go-winres), CI с версией и zip-артефактом, обновлены README и этот файл.
 Рамки этапов: файлы `internal/data/defaults/*.json`, формулы и баланс не менялись; единственное допущенное смещение исходов — детерминированный порядок обхода (этап 4).
+
+## Новый облик меню и интерфейса (карта и её графика не менялись)
+- Внешний вид задаёт `ui/theme.go`: новые элементы собирать из его кнопок и цветов, а не рисовать на месте. Цвета карты хранятся отдельно, правка палитры интерфейса их не трогает.
+- Модальные окна (меню партии, справка, итоги) вызывают `freezeInput` — панели под ними рисуются, но не реагируют.
+- Шейдеры `glass.go` берут положение из `custom.xy` (логические координаты вершин): `dst.xy` смещён, если рисуем в промежуточную картинку из атласа.
+- Камера и прокрутка в меню живут от `g.frameDT`; вне партии его ставит `app.go`.
+- `internal/brand` — единое описание логотипа и значка; после правки `go run ./cmd/mkicon` и go-winres.
+- `gofmt -l internal cmd` пуст, аудит вёрстки пуст на 1280×720, 1600×900, 2560×1440 и с `DRONEEBLA_FLAT=1`.

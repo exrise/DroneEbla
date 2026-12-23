@@ -93,9 +93,9 @@ func (g *Game) drawPalantirSuggest() {
 	v := g.view
 	pl := v.Palantir
 	rows := len(pl.Suggest)
-	h := 150
+	h := 180
 	if pl.Active && rows > 0 {
-		h = 140 + rows*66
+		h = 140 + 24 + rows*66
 	}
 	if pl.Active && time.Since(g.pal.sugAt) > palSuggestRenew {
 		g.send(sim.Command{Kind: sim.CmdPalantirSuggest})
@@ -107,10 +107,9 @@ func (g *Game) drawPalantirSuggest() {
 	x, y := u.W-infoW-8, u.H-h-8
 	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
-	px, py, pw := x+12, y+10, infoW-24
-	drawBold(u.screen, "ИИ «Палантир» предлагает", float64(px), float64(py), 16, colAccent, 0)
-	py += 26
-	by := y + h - 40
+	px, py, pw := x+16, y+14, infoW-32
+	py = g.cardHead(icRobot, "«Палантир»", "Предложенные удары", px, py, pw, colAccent)
+	by := y + h - 44
 	if !pl.Active {
 		g.para("«Палантир» не работает: "+pl.Reason+".", px, py, pw, colBad)
 		if u.Button(px, by, pw, 30, "Закрыть") {
@@ -128,19 +127,11 @@ func (g *Game) drawPalantirSuggest() {
 		}
 		ry := py + i*66
 		sel := g.pal.sel == i+1
-		if u.on {
-			rim, strong := color.RGBA{255, 255, 255, 60}, float32(0)
-			if sel {
-				rim, strong = color.RGBA{120, 170, 255, 160}, 1
-			}
-			u.card(float64(px-4), float64(ry-3), float64(pw+8), 62, rim, strong)
-		} else {
-			bg := color.RGBA{30, 35, 42, 255}
-			if sel {
-				bg = color.RGBA{40, 80, 125, 255}
-			}
-			fillRect(u.screen, float64(px-4), float64(ry-3), float64(pw+8), 62, bg)
+		rim, strong := color.RGBA{255, 255, 255, 255}, float32(0)
+		if sel {
+			rim, strong = colAccent, 1
 		}
+		u.card(float64(px-6), float64(ry-3), float64(pw+12), 62, rim, strong)
 		if u.clicked(px-4, ry-3, pw-90, 62) {
 			g.pal.sel = i + 1
 		}
@@ -263,19 +254,18 @@ func (g *Game) drawPalantirPanel() {
 	pl := v.Palantir
 	p := &g.pal
 	m := g.cat.MunitionByID[p.Munition]
-	h := 390
+	h := 424
 	if !pl.Active || len(g.palMunitions()) == 0 {
-		h = 150
+		h = 180
 	}
 	x, y := u.W-infoW-8, u.H-h-8
 	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
-	px, py, pw := x+12, y+10, infoW-24
-	drawBold(u.screen, "ИИ «Палантир» — удар", float64(px), float64(py), 16, colAccent, 0)
-	py += 26
+	px, py, pw := x+16, y+14, infoW-32
+	py = g.cardHead(icRobot, "«Палантир»", "План удара вручную", px, py, pw, colAccent)
 	if !pl.Active {
 		py = g.para("«Палантир» не работает: "+pl.Reason+".", px, py, pw, colBad)
-		if u.Button(px, y+h-40, pw, 30, "Закрыть") {
+		if u.Button(px, y+h-46, pw, 32, "Закрыть") {
 			g.mode = modeNone
 		}
 		return
@@ -284,7 +274,7 @@ func (g *Game) drawPalantirPanel() {
 	if m == nil || v.Stocks[p.Munition] < 1 {
 		if len(ms) == 0 {
 			py = g.para("На складе нет боеприпасов для ударов.", px, py, pw, colBad)
-			if u.Button(px, y+h-40, pw, 30, "Закрыть") {
+			if u.Button(px, y+h-46, pw, 32, "Закрыть") {
 				g.mode = modeNone
 			}
 			return
@@ -365,12 +355,12 @@ func (g *Game) drawPalantirPanel() {
 			py = g.para(pv.Warn, px, py, pw, colWarn)
 		}
 	}
-	by := y + h - 40
-	if u.Button(px, by, pw/2-4, 30, "Отмена") {
+	by := y + h - 52
+	if u.ActionButton(btnPlain, px, by, pw/2-4, 40, 0, "Отмена", true) {
 		g.mode = modeNone
 		return
 	}
-	if u.ButtonState(px+pw/2+4, by, pw/2-4, 30, "Пуск! (F)", false, ready) {
+	if u.ActionButton(btnPrimary, px+pw/2+4, by, pw/2-4, 40, icRocket, "Пуск (F)", ready) {
 		g.palConfirm()
 	}
 }
@@ -388,7 +378,7 @@ func (g *Game) palantirBlock(x, y, w int) int {
 	if bt := g.cat.BuildingByID[pl.Building]; bt != nil {
 		bname = bt.Name
 	}
-	y = g.para(fmt.Sprintf("Подбирает пусковые, обходит известную ПВО и синхронизирует прилёт: достаточно указать цель, боеприпас и число. Подписка %s в час; нужен достроенный %s у воды с достаточной энергией (вкладка «Стройка»).", g.money(pl.MoneyH), bname), x, y, w, colDim)
+	y = g.para(fmt.Sprintf("Подбирает пусковые, обходит известную ПВО и синхронизирует прилёт: достаточно указать цель, боеприпас и число. Подписка %s в час; нужен достроенный %s у воды с достаточной энергией (раздел «Стройка»).", g.money(pl.MoneyH), bname), x, y, w, colDim)
 	switch {
 	case pl.Active:
 		y = g.kv("Состояние", "работает", x, y, w, colGood)

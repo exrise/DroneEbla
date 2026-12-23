@@ -7,9 +7,6 @@ import (
 	"math"
 	"strings"
 
-	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/inpututil"
-
 	"github.com/exrise/droneebla/internal/data"
 	"github.com/exrise/droneebla/internal/sim"
 )
@@ -160,31 +157,45 @@ func (g *Game) drawTechTree() {
 	}
 	u := &g.ui
 	v := g.view
-	if inpututil.IsKeyJustPressed(ebiten.KeyEscape) {
+	px, py := g.leftEdge(), topH
+	pw, ph := u.W-px, u.H-topH
+	u.flushPanel(px, py, pw, ph, 0.9)
+	// Шапка: текущее исследование, переходы к группам и кнопка закрытия.
+	const pad = 20
+	drawDisplay(u.screen, "Дерево исследований", float64(px+pad), float64(py+11), 26, colText, 0)
+	if u.IconButton(px+pw-pad-34, py+10, 34, 34, icX, false, true, "Закрыть (T или Esc)") {
 		g.techOpen = false
 		return
 	}
-	px, py := leftW, topH
-	pw, ph := u.W-leftW, u.H-topH
-	u.PanelT(px, py, pw, ph, 0.82)
-	// Шапка: текущее исследование и кнопка закрытия.
-	drawBold(u.screen, "Исследования: "+data.SideNames[v.Side], float64(px+14), float64(py+10), 18, colAccent, 0)
-	if u.Button(px+pw-130, py+8, 116, 26, "Закрыть (T)") {
-		g.techOpen = false
-		return
-	}
+	drawText(u.screen, fmt.Sprintf("%.1f очков/ч", v.ResRate), float64(px+pw-pad-46), float64(py+18), 14, colDim, 2)
+	hx := px + pad + int(displayWidth("Дерево исследований", 26)) + 28
 	if v.Research != "" {
 		t := g.cat.TechByID[v.Side][v.Research]
 		eta := (t.Cost - v.Progress[t.ID]) / math.Max(v.ResRate, 0.01)
-		txt := fmt.Sprintf("Сейчас: %s — %.0f / %.0f, ~%s", t.Name, v.Progress[t.ID], t.Cost, fmtMin(eta*60))
-		drawText(u.screen, txt, float64(px+14), float64(py+38), 14, colText, 0)
-		u.Bar(px+14, py+58, pw-28, 8, v.Progress[t.ID]/t.Cost, colAccent)
+		hw := px + pw - pad - 160 - hx
+		drawText(u.screen, fitText(fmt.Sprintf("Сейчас: %s — %.0f из %.0f, ещё ~%s", t.Name, v.Progress[t.ID], t.Cost, fmtMin(eta*60)), 14, float64(hw)), float64(hx), float64(py+11), 14, colText, 0)
+		u.Bar(hx, py+35, hw, 6, v.Progress[t.ID]/t.Cost, colAccent)
 	} else {
-		drawText(u.screen, "Исследование не выбрано — нажмите «Изучить» на карточке", float64(px+14), float64(py+38), 14, colWarn, 0)
+		drawText(u.screen, "Ничего не изучается — нажмите «Изучить» на карточке", float64(hx), float64(py+18), 14, colWarn, 0)
 	}
-	drawText(u.screen, fmt.Sprintf("Скорость: %.1f очков/ч", v.ResRate), float64(px+pw-16), float64(py+38), 14, colDim, 2)
+	jx := px + pad
+	for _, grp := range techGroups {
+		at, ok := g.techAt[grp]
+		if !ok {
+			continue
+		}
+		jw := int(textWidth(groupNames[grp], 14)) + 28
+		if u.ButtonState(jx, py+56, jw, 28, groupNames[grp], false, true) {
+			g.scroll["tech"] = at
+		}
+		jx += jw + 6
+	}
+	if g.techAt == nil {
+		g.techAt = map[string]float64{}
+	}
+	clear(g.techAt)
 
-	area := image.Rect(px, py+74, px+pw, py+ph)
+	area := image.Rect(px, py+92, px+pw, py+ph)
 	sc := g.scrollBegin("tech", area, 50)
 	old := u.screen
 	u.screen = u.sub(area.Min.X, area.Min.Y, area.Dx(), area.Dy())
@@ -210,17 +221,18 @@ func (g *Game) drawTechTree() {
 		if len(lines) == 0 && len(caps) == 0 {
 			continue
 		}
-		drawBold(u.screen, groupNames[grp], float64(ox+14), float64(y), 16, colAccent, 0)
-		y += 26
+		g.techAt[grp] = float64(y - oy - 6)
+		drawDisplay(u.screen, groupNames[grp], float64(ox+pad), float64(y), 23, colAccent, 0)
+		y += 36
 		for _, l := range lines {
-			y = g.drawLine(v, l, ox+14, y, pw-28, area)
+			y = g.drawLine(v, l, ox+pad, y, pw-2*pad, area)
 		}
 		if len(caps) > 0 {
 			cs := make([]techCard, len(caps))
 			for i, t := range caps {
 				cs[i] = techCard{title: t.Name, tech: t}
 			}
-			y = g.drawCardRow(v, "", cs, ox+14, y, pw-28, area)
+			y = g.drawCardRow(v, "", cs, ox+pad, y, pw-2*pad, area)
 		}
 		y += 6
 	}
@@ -278,7 +290,7 @@ func (g *Game) drawCard(v *sim.View, c techCard, st, prev []stat, x, y int, area
 	case status == sim.TechDone:
 		border = colGood
 	case status == sim.TechOpen:
-		border = colWarn
+		border = colText
 	}
 	strong := float32(0.3)
 	if active || status == sim.TechOpen {

@@ -15,13 +15,6 @@ import (
 	"github.com/exrise/droneebla/internal/sim"
 )
 
-const (
-	topH  = 64
-	leftW = 420
-	infoW = 390
-	infoH = 410
-)
-
 // hoverItem — объект под курсором.
 type hoverItem struct {
 	kind string
@@ -37,7 +30,13 @@ func (g *Game) gameKeys() {
 	}
 	if g.menuOpen {
 		if inpututil.IsKeyJustPressed(ebiten.KeyEscape) {
-			g.setGameMenu(false)
+			g.gameMenuEsc()
+		}
+		return
+	}
+	if g.helpOpen {
+		if inpututil.IsKeyJustPressed(ebiten.KeyEscape) || inpututil.IsKeyJustPressed(ebiten.KeyF1) {
+			g.helpOpen = false
 		}
 		return
 	}
@@ -91,11 +90,21 @@ func (g *Game) gameKeys() {
 	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyT) && g.view != nil {
 		g.techOpen = !g.techOpen
-		g.tab = 4
 		return
 	}
-	if inpututil.IsKeyJustPressed(ebiten.KeyEscape) && !g.techOpen {
-		if g.mode != modeNone {
+	if inpututil.IsKeyJustPressed(ebiten.KeyTab) && !ebiten.IsKeyPressed(ebiten.KeyAlt) {
+		g.panelOff = !g.panelOff
+	}
+	if inpututil.IsKeyJustPressed(ebiten.KeyQ) {
+		g.openTab((g.tab + len(tabs) - 1) % len(tabs))
+	}
+	if inpututil.IsKeyJustPressed(ebiten.KeyE) {
+		g.openTab((g.tab + 1) % len(tabs))
+	}
+	if inpututil.IsKeyJustPressed(ebiten.KeyEscape) {
+		if g.techOpen {
+			g.techOpen = false
+		} else if g.mode != modeNone {
 			g.mode = modeNone
 			g.strike = strikePlan{}
 		} else if g.sel.Kind != "" || g.multi != nil {
@@ -131,8 +140,8 @@ func (g *Game) drawGame() {
 	for _, m := range msgs {
 		g.toast(m)
 	}
-	g.cam.X, g.cam.Y = leftW, topH
-	g.cam.W, g.cam.H = u.W-leftW, u.H-topH
+	g.cam.X, g.cam.Y = g.leftEdge(), topH
+	g.cam.W, g.cam.H = u.W-g.leftEdge(), u.H-topH
 	if u.on {
 		// Стекло: карта идёт под панели, чтобы их было чем размывать.
 		g.cam.X, g.cam.Y, g.cam.W, g.cam.H = 0, 0, u.W, u.H
@@ -143,8 +152,8 @@ func (g *Game) drawGame() {
 		if st == "" {
 			st = "Загрузка…"
 		}
-		drawText(u.screen, st, float64(u.W/2), float64(u.H/2), 20, colText, 1)
-		if u.Button(u.W/2-90, u.H/2+50, 180, 36, "В главное меню") {
+		drawDisplay(u.screen, st, float64(u.W/2), float64(u.H/2-20), 26, colText, 1)
+		if u.ActionButton(btnPlain, u.W/2-120, u.H/2+30, 240, 44, 0, "В главное меню", true) {
 			g.leaveGame()
 		}
 		return
@@ -155,6 +164,7 @@ func (g *Game) drawGame() {
 		if e.ID > g.evSeen {
 			if e.Level >= 1 && g.evInit {
 				g.toastAt(e.Text, e.HasPos, e.X, e.Y)
+				g.toasts[len(g.toasts)-1].level = e.Level
 			}
 			if e.Level >= 2 && e.HasPos && g.evInit {
 				g.mm.addMark(e.X, e.Y, time.Now())
@@ -177,16 +187,19 @@ func (g *Game) drawGame() {
 
 	g.glassPrep(u.screen)
 	var live input
-	frozen := g.menuOpen
+	frozen := g.menuOpen || g.helpOpen || (v.Winner >= 0 && !g.victoryHidden)
 	if frozen {
-		live = u.freezeInput() // пока открыто меню, панели игры не реагируют на мышь
+		live = u.freezeInput()
 	}
 	// Панели. Кнопка «Меню» может завершить игру посреди кадра.
 	g.drawTopBar()
 	if g.sess == nil {
 		return
 	}
-	g.drawLeftPanel()
+	g.drawRail()
+	if !g.panelOff {
+		g.drawLeftPanel()
+	}
 	if g.rightTop == 0 {
 		g.rightTop = u.H
 	}
@@ -197,28 +210,23 @@ func (g *Game) drawGame() {
 	g.drawMinimap()
 	g.drawToasts()
 	g.drawTechTree()
-	if st := g.sess.Status(); st != "" {
-		if g.sess.Lost() {
-			st += " — выйдите в главное меню (Esc)"
+	g.drawStatusPlate()
+
+	// Окна поверх партии: пока они открыты, ввод достаётся только им.
+	if frozen {
+		u.in = live
+		switch {
+		case g.menuOpen:
+			g.drawGameMenu()
+		case g.helpOpen:
+			g.drawKeysHelp()
+		default:
+			g.drawVictory()
 		}
-		w := textWidth(st, 15) + 36
-		cx := float64(g.cam.X) + float64(g.cam.W)/2
-		u.plate(cx-w/2, float64(topH+10), w, 34, color.RGBA{120, 30, 20, 235}, colBad)
-		drawText(u.screen, st, cx, float64(topH+18), 15, colText, 1)
+		return
 	}
 	if v.Winner >= 0 {
-		g.drawVictory()
-		if g.sess == nil {
-			return
-		}
-	}
-
-	if g.menuOpen {
-		if frozen {
-			u.in = live
-		}
-		g.drawGameMenu()
-		return
+		g.drawVictoryTab()
 	}
 
 	// Ввод карты.
@@ -373,8 +381,8 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 			if d < 0 {
 				d = g.dirAt(b.X, b.Y)
 			}
-			drawTextHalo(dst, sim.DirNames[d], sx, sy+10, 12, colAccent, color.Black, 1)
-			circle(dst, sx, sy, 9, colAccent, 2)
+			drawTextHalo(dst, sim.DirNames[d], sx, sy+10, 12, mapAccent, color.Black, 1)
+			circle(dst, sx, sy, 9, mapAccent, 2)
 		}
 	}
 	// Укрепления.
@@ -458,7 +466,7 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 				strokeRect(dst, sx-s/2, sy-s/2, s, s, col, 2)
 			}
 			if c.HP >= 0 && c.HP < 0.99 {
-				fillRect(dst, sx-s/2, sy+s/2+1, s*c.HP, 2, colBad)
+				fillRect(dst, sx-s/2, sy+s/2+1, s*c.HP, 2, mapBad)
 			}
 		} else {
 			if ut := g.cat.UnitByID[c.Type]; ut != nil {
@@ -504,13 +512,13 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 		}
 		if f := b.HP / b.MaxHP; f < 0.99 && b.Built >= 1 {
 			fillRect(dst, sx-s/2, sy+s/2+1, s, 3, color.RGBA{40, 40, 40, 200})
-			fillRect(dst, sx-s/2, sy+s/2+1, s*f, 3, colorForFrac(f))
+			fillRect(dst, sx-s/2, sy+s/2+1, s*f, 3, mapFrac(f))
 		}
 		if z > 1.3 || (hov != nil && hov.id == b.ID) {
 			g.mapLabel(dst, bt.Short, sx, sy-s/2-15, col, (hov != nil && hov.id == b.ID) || g.sel.ID == b.ID)
 		}
 		if g.sel.Kind == "building" && g.sel.ID == b.ID {
-			strokeRect(dst, sx-s/2-4, sy-s/2-4, s+8, s+8, colAccent, 2)
+			strokeRect(dst, sx-s/2-4, sy-s/2-4, s+8, s+8, mapAccent, 2)
 		}
 		consider("building", b.ID, 0, b.X, b.Y, sx, sy)
 	}
@@ -537,9 +545,9 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 		if ut.Kind == "ad" && ut.Magazine > 0 && un.Ready < float64(ut.Magazine)-0.01 {
 			f := un.Ready / float64(ut.Magazine)
 			fillRect(dst, sx-w/2, sy+h/2+2, w, 3, color.RGBA{40, 40, 40, 220})
-			c := colWarn
+			c := mapWarn
 			if un.Ready < 1 {
-				c = colBad
+				c = mapBad
 			}
 			fillRect(dst, sx-w/2, sy+h/2+2, w*f, 3, c)
 		}
@@ -549,7 +557,7 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 				qx, qy := g.cam.ToScreen(p.X, p.Y)
 				if k < len(un.PathRail) && un.PathRail[k] {
 					// участок эшелоном по железной дороге: жирнее и золотым
-					line(dst, px, py, qx, qy, withAlpha(colAccent, 220), 2.5)
+					line(dst, px, py, qx, qy, withAlpha(mapAccent, 220), 2.5)
 				} else {
 					line(dst, px, py, qx, qy, withAlpha(col, 140), 1)
 				}
@@ -557,7 +565,7 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 			}
 		}
 		if (g.sel.Kind == "unit" && g.sel.ID == un.ID) || g.multi[un.ID] {
-			strokeRect(dst, sx-w/2-4, sy-h/2-4, w+8, h+8, colAccent, 2)
+			strokeRect(dst, sx-w/2-4, sy-h/2-4, w+8, h+8, mapAccent, 2)
 		}
 		consider("unit", un.ID, 0, un.X, un.Y, sx, sy)
 	}
@@ -590,7 +598,7 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 		x3, y3 := sx+math.Cos(h-2.5)*s*0.8, sy+math.Sin(h-2.5)*s*0.8
 		triangle(dst, x1, y1, x2, y2, x3, y3, col)
 		if p.Engaged > 0 {
-			circle(dst, sx, sy, 8, colWarn, 1)
+			circle(dst, sx, sy, 8, mapWarn, 1)
 		}
 		consider("proj", p.ID, 0, p.X, p.Y, sx, sy)
 	}
@@ -664,6 +672,17 @@ func colorForFrac(f float64) color.RGBA {
 		return colWarn
 	}
 	return colBad
+}
+
+// mapFrac — то же для полосок состояния на карте.
+func mapFrac(f float64) color.RGBA {
+	switch {
+	case f > 0.7:
+		return mapGood
+	case f > 0.35:
+		return mapWarn
+	}
+	return mapBad
 }
 
 func fmtMin(m float64) string {
@@ -926,157 +945,6 @@ func fmtRate(v float64) string {
 	return fmtNum(v)
 }
 
-func (g *Game) drawTopBar() {
-	u := &g.ui
-	v := g.view
-	auditRect(6, 5, float64(u.W-12), topH-10)
-	if u.on {
-		u.glassPanel(6, 5, float32(u.W-12), topH-10, 22, 0.8)
-	} else {
-		fillRect(u.screen, 0, 0, float64(u.W), topH, colPanel)
-		line(u.screen, 0, topH, float64(u.W), topH, colBorder, 1)
-	}
-	u.blockUI(0, 0, u.W, topH)
-	x := 22.0
-	drawBold(u.screen, data.SideNames[v.Side], x, 11, 18, sideText(v.Side), 0)
-	if v.Sandbox && !v.Solo {
-		if u.Button(int(x), 35, 118, 22, "Сменить сторону") {
-			// Новое представление придёт со следующим кадром.
-			g.sess.SetSide(1 - v.Side)
-			g.sel = Selection{}
-			g.mode = modeNone
-			g.evSeen, g.evInit = 0, false
-			g.rend.lastFog = nil
-		}
-	}
-	// Ячейки показателей: подпись, значение, при необходимости пояснение под значением.
-	x = 160
-	cell := func(label, value string, vc color.Color, extra string, ec color.Color, w float64, tip string) {
-		drawText(u.screen, label, x, 9, 12, colDim, 0)
-		drawBold(u.screen, value, x, 23, 16, vc, 0)
-		if extra != "" {
-			drawText(u.screen, extra, x+textWidth(value, 16)+6, 26, 12, ec, 0)
-		}
-		u.Tooltip(int(x), 4, int(w), topH-8, tip)
-		x += w
-	}
-	for i := 0; i < data.NumRes; i++ {
-		rc := colGood
-		if v.Rates[i] < -0.05 {
-			rc = colBad
-		}
-		tip := fmt.Sprintf("%s: %.0f, чистое изменение %.1f в час (с учётом госзаказа, ремонта и науки)", data.ResName(i, v.Side), v.Res[i], v.Rates[i])
-		if i == data.ResMoney {
-			tip = g.moneyTip(i)
-			rate := data.MoneyShort(v.Side, v.Rates[i])
-			if v.Rates[i] >= 0 {
-				rate = "+" + rate
-			}
-			val := data.MoneyShort(v.Side, v.Res[i])
-			cell(data.ResName(i, v.Side), val, colText, rate+"/ч", rc, math.Max(114, textWidth(val, 16)+textWidth(rate+"/ч", 12)+22), tip)
-			continue
-		}
-		vc := colText
-		if key := resStorageKey(i); key != "" {
-			if capK := v.StorageCap[key]; capK > 0 {
-				tip += fmt.Sprintf("\nСклады: %.0f / %.0f (скрытые, неуничтожимые: %.0f)", v.Res[i], capK, v.HiddenCap[key])
-				if v.Res[i] >= 0.98*capK {
-					vc = colWarn
-					tip += "\nСклады полны: излишек продаётся автоматически. При ударе по складам сгорает запас сверх скрытой вместимости."
-				}
-			}
-		}
-		cell(data.ResName(i, v.Side), fmtNum(v.Res[i]), vc, fmtRate(v.Rates[i])+"/ч", rc, 114, tip)
-	}
-	cell("Мораль", fmt.Sprintf("%.0f", v.Morale), colorForFrac(v.Morale/100), "", colDim, 74,
-		g.moraleEffects()+"\nПадает от потерь, блэкаутов, потери городов, мобилизации; растёт от помощи, взятия городов, поражения ключевых объектов врага и пропаганды.")
-	cell("Резерв", fmt.Sprintf("%.0fk", v.People), colText, "", colDim, 74,
-		fmt.Sprintf("Мобилизационный резерв, тыс. человек. Потеря рабочей силы: %.0f%%", v.LaborLoss*100))
-	ec := colGood
-	if v.Blackout > 0.05 {
-		ec = colBad
-	}
-	etip := fmt.Sprintf("Генерация / потребление. Без света: %.0f%% населения", v.Blackout*100)
-	ex := x
-	cell("Энергия, МВт", fmt.Sprintf("%.0f/%.0f", v.Power[0], v.Power[1]), ec, "", colDim, 132, etip)
-	if len(v.EnemyPower) > 0 {
-		drawText(u.screen, fmt.Sprintf("враг ≈%.0f/%.0f", v.EnemyGen, v.EnemyUse), ex, 44, 12, colDim, 0)
-		u.Tooltip(int(ex), 4, 132, topH-8, etip+fmt.Sprintf("\nПротивник (оценка по разведданным): ≈%.0f / ≈%.0f МВт. Подробно — вкладка «Разведка».", v.EnemyGen, v.EnemyUse))
-	}
-
-	// Справа: две колонки кнопок и время.
-	rx := u.W - 22
-	bw := 96
-	if g.sess.IsHost() {
-		if u.Button(rx-bw, 9, bw, 24, "Сохранить") {
-			g.quickSave()
-		}
-	}
-	if u.Button(rx-bw, 35, bw, 24, "Меню (Esc)") {
-		g.toggleGameMenu()
-	}
-	rx -= bw + 12
-	for k := 5; k >= 1; k-- {
-		lbl := fmt.Sprintf("×%d", int(sim.SpeedMult[k]))
-		if u.ButtonState(rx-34, 35, 34, 24, lbl, v.MySpeed == k, !v.TimeLocked) {
-			g.send(sim.Command{Kind: sim.CmdSpeed, Int: k})
-		}
-		u.Tooltip(rx-34, 35, 34, 24, fmt.Sprintf("Скорость %d (×%.0f). Клавиши [ и ] (или цифры numpad 1–5).%s", k, sim.SpeedMult[k], lockNote(v)))
-		rx -= 38
-	}
-	pl := "Пауза"
-	if v.Pausing {
-		pl = "Продолжить"
-	}
-	if u.ButtonState(rx-100, 35, 100, 24, pl, v.Pausing, !v.TimeLocked) {
-		p := 1
-		if v.Pausing {
-			p = 0
-		}
-		g.send(sim.Command{Kind: sim.CmdPause, Int: p})
-	}
-	if !v.Sandbox {
-		u.Tooltip(rx-100, 35, 100, 24, "Паузой управляет хост. Пробел."+lockNote(v))
-	}
-	status := sim.FmtTime(v.Time)
-	if !v.War {
-		status += fmt.Sprintf(" · до войны %s", fmtMin(v.PrepEnd-v.Time))
-	}
-	if v.Paused {
-		status += " · ПАУЗА"
-	}
-	if !v.Sandbox && v.TimeLocked {
-		status += fmt.Sprintf(" · ×%d (хост)", int(sim.SpeedMult[min(max(v.Speed, 1), 5)]))
-	}
-	drawText(u.screen, status, float64(u.W-22-bw-12), 12, 13, colText, 2)
-}
-
-func (g *Game) drawLayerButtons() {
-	u := &g.ui
-	layers := []struct{ key, name, tip string }{
-		{"fog", "Туман", "Затемнение неразведанных районов"},
-		{"ad", "ПВО", "Зоны поражения своих ПВО, РЭБ и известных ПВО противника"},
-		{"sats", "Спутники", "Трассы ближайших пролётов спутников обеих сторон"},
-		{"logistics", "Логистика", "Логистические узлы и их направления"},
-		{"energy", "Энергия", "Энергия областей: красный — дефицит (меньше 70%), жёлтый — частичная нехватка, зелёный — норма. У противника — оценка по разведданным (бледнее); нет цвета — данных нет"},
-		{"deposits", "Ресурсы", "Месторождения: нефть (тёмные), газ (голубые), уголь (коричневые), руда (рыжие)"},
-	}
-	bw, gap := 88, 6
-	pw := len(layers)*(bw+gap) + gap + 8
-	x := u.W - infoW - 16 - pw
-	y := topH + 6
-	u.Panel(x, y, pw, 38)
-	x += gap + 4
-	for _, l := range layers {
-		if u.ButtonState(x, y+7, bw, 24, l.name, g.layers[l.key], true) {
-			g.layers[l.key] = !g.layers[l.key]
-			g.tutNote(tutLayer, false)
-		}
-		u.Tooltip(x, y+7, bw, 24, l.tip)
-		x += bw + gap
-	}
-}
-
 // noResearch — исследование не выбрано, хотя есть что изучать.
 func (g *Game) noResearch() bool {
 	v := g.view
@@ -1102,50 +970,6 @@ func (g *Game) drawResearchBadge(bx, by, bw int) {
 	disc(u.screen, cx, cy, 5+1.5*pulse, withAlpha(colWarn, uint8(110+90*pulse)))
 	disc(u.screen, cx, cy, 3.5, colWarn)
 	u.Tooltip(bx, by, bw, 26, "Не выбрано исследование — откройте «Наука» и выберите, что изучать")
-}
-
-func (g *Game) drawToasts() {
-	u := &g.ui
-	y := float64(u.H - 46)
-	now := time.Now()
-	shown := 0
-	for i := len(g.toasts) - 1; i >= 0 && shown < toastMax; i-- {
-		t := g.toasts[i]
-		age := now.Sub(t.at).Seconds()
-		if age > toastLife {
-			continue
-		}
-		shown++
-		// Последние полторы секунды сообщение гаснет.
-		a := uint8(255)
-		if age > toastLife-1.5 {
-			a = uint8(255 * (toastLife - age) / 1.5)
-		}
-		txt := t.text
-		if t.count > 1 {
-			txt = fmt.Sprintf("%s ×%d", t.text, t.count)
-		}
-		// Первые 0,25 с сообщение проявляется.
-		if age < 0.25 {
-			a = uint8(float64(a) * age / 0.25)
-		}
-		w := textWidth(txt, 14) + 28
-		x := float64(leftW) + 18
-		border := withAlpha(colDim, a)
-		if t.has {
-			ix, iy, iw, ih := int(x), int(y), int(w), 30
-			u.blockUI(ix, iy, iw, ih)
-			if u.mouseIn(ix, iy, iw, ih) {
-				border = withAlpha(colText, a)
-			}
-			if u.clicked(ix, iy, iw, ih) {
-				g.centerOn(t.x, t.y)
-			}
-		}
-		u.plate(x, y, w, 30, withAlpha(color.RGBA{20, 22, 26, 220}, uint8(int(220)*int(a)/255)), border)
-		drawText(u.screen, txt, x+14, y+7, 14, withAlpha(colText, a), 0)
-		y -= 36
-	}
 }
 
 func capFirst(s string) string {

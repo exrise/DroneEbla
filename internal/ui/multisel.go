@@ -130,15 +130,13 @@ func (g *Game) drawSelRect() {
 	u := &g.ui
 	x0, y0, x1, y1 := float64(min(r.x0, r.x1)), float64(min(r.y0, r.y1)), float64(max(r.x0, r.x1)), float64(max(r.y0, r.y1))
 	fillRect(u.screen, x0, y0, x1-x0, y1-y0, color.RGBA{36, 29, 10, 40})
-	strokeRect(u.screen, x0, y0, x1-x0, y1-y0, colAccent, 1.5)
+	strokeRect(u.screen, x0, y0, x1-x0, y1-y0, mapAccent, 1.5)
 }
 
 // multiInfo — карточка группы выбранных юнитов.
 func (g *Game) multiInfo(ids []uint32, x, y, w int) {
 	u := &g.ui
-	v := g.view
-	drawBold(u.screen, fmt.Sprintf("Выбрано юнитов: %d", len(ids)), float64(x), float64(y), 16, sideText(v.Side), 0)
-	y += 26
+	y = g.cardHead(icUsersGroup, fmt.Sprintf("Выбрано юнитов: %d", len(ids)), "Группа", x, y, w, colText)
 	count := map[string]int{}
 	var ads []uint32
 	adMode := -1

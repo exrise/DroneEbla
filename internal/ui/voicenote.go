@@ -59,8 +59,8 @@ func (g *Game) voiceKeys() {
 			sel = fmt.Sprintf("%s:%d", g.sel.Kind, g.sel.ID)
 		}
 		tab := ""
-		if g.tab >= 0 && g.tab < len(tabNames) {
-			tab = tabNames[g.tab]
+		if g.tab >= 0 && g.tab < len(tabs) {
+			tab = tabs[g.tab].name
 		}
 		*vn = voiceNote{rec: rec, shotWant: true, started: time.Now(), meta: netplay.NoteMeta{
 			GameTime: g.view.Time, Side: g.sess.Side(), CamX: g.cam.CX, CamY: g.cam.CY, Zoom: g.cam.Z, Selection: sel, Tab: tab, Speed: g.view.Speed}}
@@ -117,12 +117,12 @@ func (g *Game) drawVoiceIndicator() {
 	u := &g.ui
 	w, h := 330.0, 36.0
 	// Внизу по центру карты, выше строки тостов: сверху лежит панель игры, а у кромки экрана индикатор терялся.
-	mx0, mx1 := float64(leftW), float64(u.W)
+	mx0, mx1 := float64(g.leftEdge()), float64(u.W)
 	if g.view != nil {
 		mx1 -= infoW
 	}
 	x, y := (mx0+mx1)/2-w/2, float64(u.H)-46-36*float64(toastMax)-8
-	u.plate(x, y, w, h, color.RGBA{20, 20, 24, 225}, colBad)
+	u.plate(x, y, w, h, colBad)
 	pulse := 0.5 + 0.5*math.Sin(time.Since(vn.started).Seconds()*6)
 	disc(u.screen, x+18, y+h/2, 6, color.RGBA{230, uint8(40 + 40*pulse), 40, 255})
 	sec := vn.rec.Seconds()

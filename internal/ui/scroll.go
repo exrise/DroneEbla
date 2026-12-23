@@ -103,19 +103,11 @@ func (g *Game) scrollEnd(key string, area image.Rectangle, content, pad float64)
 			w += 2
 		}
 		x := float64(bx) + float64(scrollBarW) - w
-		if u.on {
-			a := float32(0.22)
-			if active {
-				a = 0.5
-			}
-			u.pill(float32(x), float32(trackY+ty), float32(w), float32(th), 3, [4]float32{1, 1, 1, a}, 0.3, [3]float32{1, 1, 1}, 0)
-		} else {
-			c := colButtonHi
-			if active {
-				c = colAccent
-			}
-			fillRect(u.screen, x, trackY+ty, w, th, c)
+		a := float32(0.22)
+		if active {
+			a = 0.55
 		}
+		u.box(x, trackY+ty, w, th, 2, [4]float32{1, 1, 1, a}, [4]float32{})
 	}
 	g.scroll[key], g.scrollV[key] = tgt, shown
 	return maxSc

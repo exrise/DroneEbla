@@ -7,7 +7,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 
@@ -34,7 +33,7 @@ func (g *Game) drawInfoPanel() {
 		return
 	}
 	if g.sel.Kind == "" && g.multi == nil {
-		g.drawHelp()
+		g.drawHelpChips()
 		return
 	}
 	// Высота карточки — по содержимому (по данным прошлого кадра), не больше infoH.
@@ -61,8 +60,8 @@ func (g *Game) drawInfoPanel() {
 		u.screen = old
 		u.clip = image.Rectangle{}
 	}()
-	px, py, pw := x+12, y+10, infoW-24
-	if u.Button(x+infoW-34, y+6, 26, 26, "×") {
+	px, py, pw := x+16, y+14, infoW-32
+	if u.closeButton(x+infoW-38, y+10) {
 		g.sel = Selection{}
 		g.multi = nil
 		return
@@ -92,8 +91,13 @@ func (g *Game) drawInfoPanel() {
 			g.sel = Selection{}
 			return
 		}
-		drawBold(u.screen, fitText(g.contactTitle(c), 16, float64(pw-30)), float64(px), float64(py), 16, sideColor(1-v.Side), 0)
-		py += 28
+		icon := rune(icTarget)
+		if bt := g.cat.BuildingByID[c.Type]; bt != nil {
+			icon = buildingIcon(bt)
+		} else if ut := g.cat.UnitByID[c.Type]; ut != nil {
+			icon = unitIcon(ut)
+		}
+		py = g.cardHead(icon, g.contactTitle(c), "Объект противника", px, py, pw, sideText(1-v.Side))
 		py = g.kv("Данные", ageText(v.Time, c.Seen), px, py, pw, colText)
 		py = g.kv("Источник", c.Source, px, py, pw, colText)
 		if c.HP >= 0 {
@@ -115,8 +119,7 @@ func (g *Game) drawInfoPanel() {
 		}
 	case "city":
 		c := g.m.Cities[g.sel.Idx]
-		drawBold(u.screen, c.Name, float64(px), float64(py), 16, colText, 0)
-		py += 28
+		py = g.cardHead(icMap, c.Name, "Город", px, py, pw, colText)
 		py = g.kv("Население", fmt.Sprintf("%d тыс.", c.Pop/1000), px, py, pw, colText)
 		if c.Region >= 0 {
 			py = g.kv("Область", g.m.Regions[c.Region].Name, px, py, pw, colText)
@@ -131,14 +134,56 @@ func (g *Game) drawInfoPanel() {
 	}
 }
 
+// unitKindNames — что это за юнит, строкой под названием.
+var unitKindNames = map[string]string{"ad": "Комплекс ПВО", "radar": "Радиолокационная станция", "reb": "Радиоэлектронная борьба",
+	"rtr": "Радиотехническая разведка", "launcher": "Пусковая установка"}
+
+func unitIcon(ut *data.UnitType) rune {
+	switch ut.Kind {
+	case "ad":
+		return icShield
+	case "radar":
+		return icRadar2
+	case "reb", "rtr":
+		return icAntenna
+	case "launcher":
+		return icRocket
+	}
+	return icTank
+}
+
+// buildingIcon — значок здания по его назначению.
+func buildingIcon(bt *data.BuildingType) rune {
+	switch {
+	case bt.Bridge || bt.ID == "bridge":
+		return icBuildingBridge
+	case bt.Power > 0 || bt.Transfer > 0:
+		return icBolt
+	case len(bt.Aircraft) > 0 || bt.Intercept != nil:
+		return icPlane
+	case len(bt.Launch) > 0:
+		return icDrone
+	case bt.Research > 0:
+		return icFlask
+	case len(bt.Storage) > 0:
+		return icBuildingWarehouse
+	case bt.Supply > 0:
+		return icTrain
+	case bt.Export > 0:
+		return icShip
+	}
+	return icBuildingFactory2
+}
+
 func (g *Game) buildingInfo(b *sim.Building, x, y, w int) {
 	u := &g.ui
 	v := g.view
 	bt := g.cat.BuildingByID[b.Type]
-	drawBold(u.screen, fitText(b.Name, 16, float64(w-30)), float64(x), float64(y), 16, sideText(v.Side), 0)
-	y += 22
-	drawText(u.screen, bt.Name, float64(x), float64(y), 13, colDim, 0)
-	y += 20
+	sub := bt.Name
+	if sub == b.Name {
+		sub = ""
+	}
+	y = g.cardHead(buildingIcon(bt), b.Name, sub, x, y, w, colText)
 	y = g.para(bt.Desc, x, y, w, colDim)
 	y += 4
 	if b.Built < 1 {
@@ -274,11 +319,9 @@ func (g *Game) buildingInfo(b *sim.Building, x, y, w int) {
 }
 
 func (g *Game) unitInfo(un *sim.Unit, x, y, w int) {
-	u := &g.ui
 	v := g.view
 	ut := g.cat.UnitByID[un.Type]
-	drawBold(u.screen, fitText(ut.Name, 16, float64(w-30)), float64(x), float64(y), 16, sideText(v.Side), 0)
-	y += 24
+	y = g.cardHead(unitIcon(ut), ut.Name, unitKindNames[ut.Kind], x, y, w, colText)
 	y = g.para(ut.Desc, x, y, w, colDim)
 	y += 4
 	y = g.kv("Состояние", sim.UnitStateNames[un.State], x, y, w, colText)
@@ -528,7 +571,7 @@ func (g *Game) drawStrikePlan(dst *ebiten.Image) {
 	l, rng := g.strikeLength()
 	col := color.RGBA{200, 120, 0, 255}
 	if l > rng {
-		col = colBad
+		col = mapBad
 	}
 	pts := g.strike.Pts
 	direct := m.Kind == "ballistic" || m.Kind == "rocket" || (m.Kind == "cruise" && m.Class == "high")
@@ -541,7 +584,7 @@ func (g *Game) drawStrikePlan(dst *ebiten.Image) {
 		qx, qy := g.cam.ToScreen(p.X, p.Y)
 		segCol := col
 		if sim.AirspaceBlock(g.m, bel, g.view.AirOpen, prev, p) != 0 {
-			segCol = colBad
+			segCol = mapBad
 		}
 		prev = p
 		line(dst, px, py, qx, qy, segCol, 2)
@@ -568,22 +611,20 @@ func (g *Game) drawStrikePanel() {
 		g.mode = modeNone
 		return
 	}
-	h := 270
+	h := 296
 	blocked := g.strikeBlocked()
 	if blocked != "" {
 		h += 19
 	}
 	x, y := u.W-infoW-8, u.H-h-8
+	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
-	px, py, pw := x+12, y+10, infoW-24
-	title := "Планирование удара"
+	px, py, pw := x+16, y+14, infoW-32
+	title, icon := "Планирование удара", rune(icTarget)
 	if m.Kind == "recon" {
-		title = "Разведывательный вылет"
+		title, icon = "Разведывательный вылет", icBinoculars
 	}
-	drawBold(u.screen, title, float64(px), float64(py), 16, colAccent, 0)
-	py += 24
-	drawText(u.screen, fmt.Sprintf("%s — на складе %.0f", m.Name, v.Stocks[m.ID]), float64(px), float64(py), 14, colText, 0)
-	py += 22
+	py = g.cardHead(icon, title, fmt.Sprintf("%s — на складе %.0f", m.Name, v.Stocks[m.ID]), px, py, pw, colAccent)
 	direct := m.Kind == "ballistic" || m.Kind == "rocket" || (m.Kind == "cruise" && m.Class == "high")
 	help := "ЛКМ — точки маршрута в обход ПВО, последняя точка — цель (щелчок по разведанному объекту ставит точку точно на него). ПКМ — убрать точку."
 	if direct {
@@ -631,8 +672,8 @@ func (g *Game) drawStrikePanel() {
 	}
 	drawBold(u.screen, fmt.Sprintf("%.0f мин", g.strike.Delay), float64(px+strikeBtnX-8), float64(py+3), 14, colText, 2)
 	u.Tooltip(px, py, pw, 24, "Задержка позволяет синхронизировать несколько групп: например, пустить ложные цели раньше ракет.")
-	py += 32
-	if u.Button(px, py, pw/2-4, 30, "Отмена") {
+	py = y + h - 54
+	if u.ActionButton(btnPlain, px, py, pw/2-4, 40, 0, "Отмена", true) {
 		g.mode = modeNone
 		g.strike = strikePlan{}
 		return
@@ -642,10 +683,10 @@ func (g *Game) drawStrikePanel() {
 		busy = g.munitionBusy(g.strike.Source, g.strike.Munition)
 	}
 	if busy != "" {
-		drawText(u.screen, busy, float64(px), float64(py-18), 13, colWarn, 2)
+		drawText(u.screen, busy, float64(px+pw), float64(py-19), 13, colWarn, 2)
 	}
 	can := len(g.strike.Pts) > 0 && l <= rng && blocked == "" && busy == ""
-	if u.ButtonState(px+pw/2+4, py, pw/2-4, 30, "Пуск! (F)", false, can) {
+	if u.ActionButton(btnPrimary, px+pw/2+4, py, pw/2-4, 40, icRocket, "Пуск (F)", can) {
 		g.confirmStrike()
 	}
 }
@@ -689,79 +730,6 @@ func (g *Game) confirmStrike() {
 // strikeBtnX — x кнопок «Количество» и «Задержка» относительно левого края панели планирования удара.
 const strikeBtnX = 146
 
-func (g *Game) drawHelp() {
-	u := &g.ui
-	v := g.view
-	lines := []string{
-		"ЛКМ — выбрать, перетаскивание — сдвиг карты",
-		"Колесо — масштаб, WASD/стрелки — прокрутка",
-		"ПКМ — марш юнита, F — пуск (пусковая выбрана)",
-		"Shift+щелчок или Shift+рамка — выбрать несколько юнитов",
-		"Ctrl+1…9 — в группу, 1…9 — выбрать группу",
-		"Пробел — пауза, [ ] — скорость, F5 — сохранить, F8 — голосовой комментарий",
-		"Esc — меню, F11 — экран, Ctrl+«+»/«−» — масштаб",
-		"M — показать или скрыть миникарту",
-		"F1 — показать или скрыть эту подсказку",
-	}
-	if !v.War {
-		lines = append([]string{fmt.Sprintf("Подготовка: до войны %s", fmtMin(v.PrepEnd-v.Time))}, lines...)
-	}
-	// Строки длиннее плашки переносятся, а не вылезают за рамку.
-	type hl struct {
-		text string
-		warn bool
-	}
-	var out []hl
-	for i, l := range lines {
-		for _, w := range wrap(l, 13, infoW-32) {
-			out = append(out, hl{w, i == 0 && !v.War})
-		}
-	}
-	tut := g.tutEnabled()
-	if tut && g.tutOpen {
-		g.drawTutorial() // чек-лист занимает слот, подсказка по клавишам — кнопка над ним
-		return
-	}
-	// Через 90 секунд (если игрок сам не трогал) плашка сворачивается в маленькую кнопку; F1 — показать снова.
-	if !g.helpPinned && g.helpOpen && time.Since(g.helpStart) > 90*time.Second {
-		g.helpOpen = false
-	}
-	if !g.helpOpen {
-		bw, bh := 150, 28
-		bx, by := u.W-bw-8, u.H-bh-8
-		if tut {
-			u.Panel(bx-6, by-5, bw+12, bh+10) // подложка: кнопки на светлой карте иначе почти не видны
-		}
-		if u.Button(bx, by, bw, bh, "F1 — подсказки") {
-			g.helpOpen, g.helpPinned = true, true
-		}
-		if tut {
-			g.tutButton(bx-tutButtonW-8, by)
-		}
-		return
-	}
-	h := len(out)*18 + 20
-	x, y := u.W-infoW-8, u.H-h-8
-	if tut {
-		g.noteRight(y - 40)
-		g.tutButton(x+infoW-tutButtonW, y-34) // кнопка чек-листа над плашкой
-	} else {
-		g.noteRight(y)
-	}
-	u.Panel(x, y, infoW, h)
-	if u.Button(x+infoW-34, y+6, 26, 26, "×") {
-		g.helpOpen, g.helpPinned = false, true
-		return
-	}
-	for i, l := range out {
-		c := color.RGBA{196, 202, 210, 255}
-		if l.warn {
-			c = colWarn
-		}
-		drawText(u.screen, l.text, float64(x+16), float64(y+9+i*18), 13, c, 0)
-	}
-}
-
 // maxSalvo — максимальный залп для текущего плана.
 func (g *Game) maxSalvo() int {
 	v := g.view
@@ -789,18 +757,21 @@ func (g *Game) drawPlacementPanel() {
 		total += n
 	}
 	sort.Strings(types)
-	h := 190 + 28*len(types)
-	if h > u.H-topH-40 {
-		h = u.H - topH - 40
+	const help = "Поставьте комплексы ПВО, РЛС, пусковые и площадки на своей территории, не ближе 15 км к фронту. Время стоит, пока обе стороны не готовы; противник ваших позиций не видит."
+	const pw = infoW - 32
+	lines := wrap(help, 13, pw)
+	rows := len(types)
+	if rows == 0 {
+		rows = 1
 	}
+	h := 14 + 48 + len(lines)*17 + 12 + rows*32 + 8 + 44 + 34
+	h = min(h, u.H-topH-20)
 	x, y := u.W-infoW-8, u.H-h-8
 	g.noteRight(y)
 	u.Panel(x, y, infoW, h)
-	px, py, pw := x+12, y+10, infoW-24
-	drawBold(u.screen, "Расстановка перед стартом", float64(px), float64(py), 16, colAccent, 0)
-	py += 26
-	py = g.para("Поставьте выданные комплексы ПВО, РЛС, пусковые, площадки и центры подготовки на своей территории (не ближе 15 км к фронту). ПКМ по поставленному — вернуть в резерв. Время стоит, пока обе стороны не нажмут «Готово». Противник не видит, что и где вы поставили.", px, py, pw, colDim)
-	py += 4
+	px, py := x+16, y+14
+	py = g.cardHead(icFlag3, "Расстановка", fmt.Sprintf("В резерве: %d", total), px, py, pw, colAccent)
+	py = g.para(help, px, py, pw, colDim) + 12
 	if g.mode == modePlace && v.Reserve[g.placeType] == 0 {
 		g.mode, g.placeType = modeNone, ""
 	}
@@ -809,38 +780,51 @@ func (g *Game) drawPlacementPanel() {
 		if un := g.cat.UnitByID[t]; un != nil {
 			name = un.Name
 		}
-		sel := g.mode == modePlace && g.placeType == t
-		if u.ButtonState(px, py, pw, 24, fmt.Sprintf("%s — осталось %d", name, v.Reserve[t]), sel, true) {
+		icon, tip := rune(icBox), ""
+		if un := g.cat.UnitByID[t]; un != nil {
+			icon, tip = unitIcon(un), un.Desc
+		} else if bt := g.cat.BuildingByID[t]; bt != nil {
+			icon, tip = buildingIcon(bt), bt.Desc
+		}
+		s, dy, hit := u.btn(btnPlain, px, py, pw, 28, g.mode == modePlace && g.placeType == t, true)
+		cy := float64(py) + 14 + dy
+		drawIcon(u.screen, icon, float64(px+18), cy, 18, s.text)
+		drawText(u.screen, fitText(name, 14, pw-90), float64(px+36), cy-9, 14, s.text, 0)
+		drawBold(u.screen, fmt.Sprintf("×%d", v.Reserve[t]), float64(px+pw-12), cy-9, 14, s.text, 2)
+		if hit {
 			g.mode, g.placeType = modePlace, t
 		}
-		if un := g.cat.UnitByID[t]; un != nil && un.Desc != "" {
-			u.Tooltip(px, py, pw, 24, un.Desc)
-		} else if bt := g.cat.BuildingByID[t]; bt != nil {
-			u.Tooltip(px, py, pw, 24, bt.Desc)
+		if tip != "" {
+			tip += "\n"
 		}
-		py += 28
+		u.Tooltip(px, py, pw, 28, tip+"Щелчок по карте — поставить, правый щелчок по поставленному — вернуть в резерв.")
+		py += 32
 	}
 	if len(types) == 0 {
-		drawText(u.screen, "Всё расставлено", float64(px), float64(py), 14, colGood, 0)
-		py += 24
+		drawIcon(u.screen, icCheck, float64(px+10), float64(py+14), 20, colGood)
+		drawText(u.screen, "Всё расставлено", float64(px+28), float64(py+5), 14, colGood, 0)
+		py += 32
 	}
-	label := "Готово"
+	py += 8
+	label, kind, icon := "Готово", btnPrimary, rune(icCheck)
 	if v.Ready {
-		label = "Готово (отменить)"
+		label, kind, icon = "Вернуться к расстановке", btnPlain, icArrowLeft
 	}
-	if u.ButtonState(px, py+4, pw, 30, label, v.Ready, total == 0 || v.Ready) {
+	if u.ActionButton(kind, px, py, pw, 40, icon, label, total == 0 || v.Ready) {
 		r := 1
 		if v.Ready {
 			r = 0
 		}
 		g.send(sim.Command{Kind: sim.CmdReady, Int: r})
 	}
-	st := "Противник расставляет"
-	c := colWarn
+	if total > 0 && !v.Ready {
+		u.Tooltip(px, py, pw, 40, "Сначала поставьте всё из резерва")
+	}
+	st, c := "Противник ещё расставляет", colDim
 	if v.EnemyReady {
 		st, c = "Противник готов", colGood
 	}
-	drawText(u.screen, st, float64(px), float64(py+42), 13, c, 0)
+	drawText(u.screen, st, float64(px+pw/2), float64(py+48), 13, c, 1)
 }
 
 // fireModeNames — режимы огня ПВО.

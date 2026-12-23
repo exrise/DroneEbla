@@ -14,39 +14,21 @@ import (
 	"github.com/exrise/droneebla/internal/sim"
 )
 
-var tabNames = []string{"Фронт", "Госзаказ", "Арсенал", "Стройка", "Наука", "Импорт", "Разведка", "Журнал", "Задания"}
-
 func (g *Game) drawLeftPanel() {
 	u := &g.ui
-	u.Panel(6, topH+4, leftW-6, u.H-topH-10)
-	// Вкладки: две строки (5 и 4), обе от левого до правого края содержимого (x=22…leftW-26).
-	const tx, tgap = 22, 4
-	rowW := leftW - 48
-	for i, name := range tabNames {
-		// Одинаковая ширина вкладок в обоих рядах; неполный ряд — по центру.
-		k := i
-		bw := (rowW - 4*tgap) / 5
-		off := 0
-		if i >= 5 {
-			k = i - 5
-			off = (rowW - (len(tabNames)-5)*bw - (len(tabNames)-6)*tgap) / 2
-		}
-		x := tx + off + k*(bw+tgap)
-		y := topH + 14 + (i/5)*30
-		if i == 8 && g.view != nil && len(g.view.Sanctions) > 0 {
-			name = "Санкции"
-		}
-		if u.ButtonState(x, y, bw, 26, name, g.tab == i, true) {
-			g.tab = i
-		}
-		if i == 4 && g.view != nil {
-			g.drawResearchBadge(x, y, bw)
-		}
-		g.tutTabDot(i, x, y, bw)
+	const px = railW
+	u.flushPanel(px, topH, panelW, u.H-topH, 0.84)
+	t := g.tabInfo(g.tab)
+	drawDisplay(u.screen, t.title, px+18, topH+11, 26, colText, 0)
+	s, dy, hit := u.btn(btnGhost, leftW-44, topH+12, 30, 30, false, true)
+	drawIcon(u.screen, icChevronLeft, leftW-29, topH+27+dy, 20, s.text)
+	u.Tooltip(leftW-44, topH+12, 30, 30, "Свернуть панель (Tab)")
+	if hit {
+		g.panelOff = true
 	}
-	top := topH + 14 + 2*30 + 8
-	area := image.Rect(10, top, leftW-4, u.H-14)
-	key := tabNames[g.tab]
+	top := topH + 50
+	area := image.Rect(px+4, top, leftW-3, u.H-6)
+	key := tabs[g.tab].name
 	sc := g.scrollBegin(key, area, 40)
 	old := u.screen
 	// Содержимое рисуется на прозрачном слое, чтобы мягко погасить его у кромок прокрутки.
@@ -63,7 +45,7 @@ func (g *Game) drawLeftPanel() {
 	u.clip = area
 	y0 := float64(top+8) - sc
 	var bottom int
-	x, w := 22, leftW-48
+	x, w := px+18, contentW
 	switch g.tab {
 	case 0:
 		bottom = g.tabFront(x, int(y0), w)
@@ -145,9 +127,18 @@ func compositeFaded(dst, src *ebiten.Image, r image.Rectangle, fade int, top, bo
 	}
 }
 
+// contentW — ширина содержимого левой панели.
+const contentW = panelW - 36
+
+// header — заголовок раздела внутри левой панели.
 func (g *Game) header(s string, x, y int) int {
-	drawBold(g.ui.screen, s, float64(x), float64(y), 16, colAccent, 0)
-	return y + 26
+	y += 6
+	drawDisplay(g.ui.screen, s, float64(x), float64(y), 19, colText, 0)
+	// Линия от заголовка до правого края отделяет раздел от предыдущего.
+	if tw := displayWidth(s, 19) + 12; tw < contentW {
+		fillRect(g.ui.screen, float64(x)+tw, float64(y)+12, contentW-tw, 1, color.RGBA{34, 34, 34, 34})
+	}
+	return y + 30
 }
 
 func (g *Game) label(s string, x, y int, c color.Color) int {
@@ -695,7 +686,6 @@ func (g *Game) munitionSources(id string) []cand {
 func (g *Game) tabBuild(x, y, w int) int {
 	u := &g.ui
 	v := g.view
-	y = g.header("Строительство", x, y)
 	y = g.para("Выберите объект и щёлкните по своей территории (не ближе 15 км к фронту). Shift — строить несколько.", x, y, w, colDim)
 	y += 4
 	for _, bt := range g.cat.Buildings {
@@ -739,7 +729,6 @@ var techBranches = []string{"drones", "strike", "ad", "intel"}
 func (g *Game) tabScience(x, y, w int) int {
 	u := &g.ui
 	v := g.view
-	y = g.header("Исследования", x, y)
 	if v.Research != "" {
 		t := g.cat.TechByID[v.Side][v.Research]
 		y = g.label("Сейчас: "+t.Name, x, y, colText)
@@ -789,7 +778,6 @@ func (g *Game) tabScience(x, y, w int) int {
 func (g *Game) tabImport(x, y, w int) int {
 	u := &g.ui
 	v := g.view
-	y = g.header("Закупки за рубежом", x, y)
 	if k := v.SanctionTotal["import_cost"]; k > 0 {
 		y = g.para(fmt.Sprintf("Из-за санкций импорт дороже на %.0f%%.", k*100), x, y, w, colWarn)
 		y += 4
@@ -1023,7 +1011,6 @@ func (g *Game) tabIntel(x, y, w int) int {
 func (g *Game) tabLog(x, y, w int) int {
 	u := &g.ui
 	v := g.view
-	y = g.header("Журнал событий", x, y)
 	for i := len(v.Events) - 1; i >= 0; i-- {
 		e := v.Events[i]
 		c := colText
@@ -1065,7 +1052,9 @@ func (g *Game) tabMissions(x, y, w int) int {
 		y = g.escalationBlock(x, y, w)
 		y += 8
 	}
-	y = g.header("Задания", x, y)
+	if len(v.Airspace) > 0 || v.EscSide >= 0 {
+		y = g.header("Задания", x, y)
+	}
 	if len(v.Missions) == 0 {
 		return g.para("Для вашей стороны заданий нет: помощь приходит только по таймеру.", x, y, w, colDim)
 	}
@@ -1180,7 +1169,6 @@ func (g *Game) missionCard(m sim.MissionView, x, y, w int) int {
 func (g *Game) tabSanctions(x, y, w int) int {
 	u := &g.ui
 	v := g.view
-	y = g.header("Санкции", x, y)
 	y = g.para("Запад вводит пакеты санкций по графику и в ответ на ваши действия. Штрафы действуют до конца войны и складываются (не больше 75% по каждому виду).", x, y, w, colDim)
 	y += 4
 	if v.EscSide == v.Side {
@@ -1299,7 +1287,7 @@ func (g *Game) tabAirspace(x, y, w int) int {
 func (g *Game) frontTable(x, y, w int) int {
 	u := &g.ui
 	v := g.view
-	lw := 100
+	lw := 96
 	nd := sim.NumDir
 	cw := (w - lw) / nd
 	col := func(d int) float64 { return float64(x + lw + d*cw + cw/2) }
@@ -1311,7 +1299,7 @@ func (g *Game) frontTable(x, y, w int) int {
 	// Позиция направления: О — оборона, А — активная оборона, Н — наступление.
 	drawText(u.screen, "Позиция", float64(x), float64(y+5), 13, colDim, 0)
 	short := [3]string{"О", "А", "Н"}
-	const pb, pg = 22, 2
+	const pb, pg = 20, 1
 	for d := 0; d < nd; d++ {
 		for p := 0; p < 3; p++ {
 			bx := x + lw + d*cw + (cw-3*pb-2*pg)/2 + p*(pb+pg)
@@ -1360,10 +1348,18 @@ func (g *Game) frontTable(x, y, w int) int {
 		}
 		y += 20
 	}
-	row("Люди, тыс.", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.1f", f.Men) + resSuffix(f.Reserve[0], "%.0f"), colText })
-	row("Бронетехника", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.0f", f.Armor) + resSuffix(f.Reserve[1], "%.0f"), colText })
-	row("Артиллерия", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.0f", f.Artillery) + resSuffix(f.Reserve[2], "%.0f"), colText })
-	row("FPV-дроны", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.0f", f.FPV) + resSuffix(f.Reserve[3], "%.0f"), colText })
+	row("Люди, тыс.", func(f sim.Direction) (string, color.Color) {
+		return fmt.Sprintf("%.1f", f.Men) + resSuffix(f.Reserve[0], "%.0f"), colText
+	})
+	row("Бронетехника", func(f sim.Direction) (string, color.Color) {
+		return fmt.Sprintf("%.0f", f.Armor) + resSuffix(f.Reserve[1], "%.0f"), colText
+	})
+	row("Артиллерия", func(f sim.Direction) (string, color.Color) {
+		return fmt.Sprintf("%.0f", f.Artillery) + resSuffix(f.Reserve[2], "%.0f"), colText
+	})
+	row("FPV-дроны", func(f sim.Direction) (string, color.Color) {
+		return fmt.Sprintf("%.0f", f.FPV) + resSuffix(f.Reserve[3], "%.0f"), colText
+	})
 	row("Снабжение", func(f sim.Direction) (string, color.Color) {
 		return fmt.Sprintf("%.0f%%", f.Supply*100), colorForFrac(f.Supply)
 	})
