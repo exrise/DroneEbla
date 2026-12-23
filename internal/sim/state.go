@@ -221,6 +221,7 @@ type Event struct {
 const (
 	EventStrikeResult = "strike_result"
 	EventReconLost    = "recon_lost"
+	EventHit          = "hit" // по своему объекту или технике попали
 )
 
 // Direction — силы направления.

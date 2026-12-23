@@ -137,8 +137,9 @@ type UI struct {
 	fx      *glassFX
 
 	// Нажатая кнопка: короткая вспышка после клика (прямоугольник и тик клика).
-	flashR image.Rectangle
-	flashT int
+	flashR  image.Rectangle
+	flashT  int
+	onClick func() // щелчок по кнопке (звук)
 	// Подсказки показываются после короткой паузы курсора и проявляются плавно.
 	tipText      string
 	tipSince     time.Time
@@ -438,6 +439,9 @@ func (u *UI) ButtonState(x, y, w, h int, label string, on, enabled bool) bool {
 	}
 	if u.clicked(x, y, w, h) {
 		u.flashR, u.flashT = image.Rect(x, y, x+w, y+h), u.in.tick
+		if u.onClick != nil {
+			u.onClick()
+		}
 		return true
 	}
 	return false

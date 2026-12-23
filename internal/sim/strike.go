@@ -452,6 +452,7 @@ func (w *World) impact(p *Projectile, m *data.MunitionType) {
 		}
 		w.raidHit(b, m.Name, b.frac(), out)
 		w.LogAt(b.Side, 0, fmt.Sprintf("Попадание (%s): %s — %.0f%%", m.Name, b.Name, b.frac()*100), b.X, b.Y)
+		w.tagEvent(b.Side, EventHit, m.ID, 0, 0)
 	}
 	for _, u := range w.unitsByID() {
 		id := u.ID
@@ -470,6 +471,7 @@ func (w *World) impact(p *Projectile, m *data.MunitionType) {
 		} else {
 			w.LogAt(u.Side, 1, "Повреждён: "+ut.Name, u.X, u.Y)
 		}
+		w.tagEvent(u.Side, EventHit, m.ID, 0, 0)
 	}
 	_ = hit
 }

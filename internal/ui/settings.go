@@ -41,6 +41,9 @@ type Settings struct {
 	// Чек-лист «Первые шаги»: маска выполненных пунктов (бит — номер пункта) и «больше не показывать».
 	Tutorial     int  `json:"tutorial"`
 	TutorialDone bool `json:"tutorial_done"`
+	// Звук: выключатель и громкость 0..1.
+	Sound  bool    `json:"sound"`
+	Volume float64 `json:"volume"`
 }
 
 // Значения Settings.EdgeScroll.
@@ -71,7 +74,8 @@ var winPresets = [][2]int{{1280, 720}, {1366, 768}, {1600, 900}, {1920, 1080}, {
 // DefaultSettings — настройки по умолчанию.
 func DefaultSettings() Settings {
 	return Settings{WinW: 1600, WinH: 900, Scale: 0, Glass: true, GlassOpacity: 0.5,
-		WhisperURL: "http://127.0.0.1:8080", VoiceMaxSec: 40, KeepLogs: 30}
+		WhisperURL: "http://127.0.0.1:8080", VoiceMaxSec: 40, KeepLogs: 30,
+		Sound: true, Volume: 0.6}
 }
 
 // LoadSettings читает settings.json; при отсутствии или ошибке возвращает значения по умолчанию.
@@ -103,6 +107,9 @@ func (s *Settings) normalize() {
 	}
 	if !(s.GlassOpacity >= 0 && s.GlassOpacity <= 1) { // в том числе NaN
 		s.GlassOpacity = d.GlassOpacity
+	}
+	if !(s.Volume >= 0 && s.Volume <= 1) {
+		s.Volume = d.Volume
 	}
 	ok = false
 	for _, v := range qualitySteps {
@@ -481,6 +488,25 @@ func (g *Game) drawSettingsBody(cx, y int) int {
 		g.setGlassOpacity(v)
 	}
 	drawText(u.screen, fmt.Sprintf("%.0f%%", g.set.GlassOpacity*100), float64(cx+menuW/2-6), float64(y+9), 13, colText, 2)
+	y += 32 + gap
+
+	section("Звук")
+	snd := "Включён"
+	if !g.set.Sound {
+		snd = "Выключен"
+	}
+	if u.ButtonState(x0, y, 200, 32, snd, g.set.Sound, true) {
+		g.set.Sound = !g.set.Sound
+		g.saveSettings()
+	}
+	drawText(u.screen, "Громкость", float64(x0+200+16), float64(y+9), 13, colDim, 0)
+	vx := x0 + 200 + 16 + int(textWidth("Прозрачность", 13)) + 10
+	if v, ch := u.Slider("volume", vx, y, cx+menuW/2-6-44-vx, 32, g.set.Volume); ch {
+		g.set.Volume = v
+		g.saveSettings()
+		g.sound(sndMessage) // сразу слышно, насколько громко
+	}
+	drawText(u.screen, fmt.Sprintf("%.0f%%", g.set.Volume*100), float64(cx+menuW/2-6), float64(y+9), 13, colText, 2)
 	y += 32 + gap
 
 	section("Прокрутка карты у края окна")

@@ -133,6 +133,7 @@ func (g *Game) drawGame() {
 	}
 	for _, m := range msgs {
 		g.toast(m)
+		g.sound(sndMessage)
 	}
 	g.cam.X, g.cam.Y = leftW, topH
 	g.cam.W, g.cam.H = u.W-leftW, u.H-topH
@@ -166,6 +167,9 @@ func (g *Game) drawGame() {
 		}
 	}
 	g.evInit = true
+	for _, k := range g.cues.update(v) {
+		g.sound(k)
+	}
 	g.trackMarks(v, time.Now())
 	g.rend.update(v)
 	g.smooth.update(v, time.Now())
@@ -1059,7 +1063,10 @@ func (g *Game) drawTopBar() {
 	ex := x
 	cell("Энергия, МВт", fmt.Sprintf("%.0f/%.0f", v.Power[0], v.Power[1]), ec, "", colDim, 132, etip)
 	if len(v.EnemyPower) > 0 {
-		drawText(u.screen, fmt.Sprintf("враг ≈%.0f/%.0f", v.EnemyGen, v.EnemyUse), ex, 44, 12, colDim, 0)
+		// На самом узком экране строка упирается в кнопки времени: сдвигаем её влево, под значениями там пусто.
+		foe := fmt.Sprintf("враг ≈%.0f/%.0f", v.EnemyGen, v.EnemyUse)
+		pauseX := float64(u.W - 22 - 96 - 12 - 5*38 - 100)
+		drawText(u.screen, foe, math.Min(ex, pauseX-8-textWidth(foe, 12)), 44, 12, colDim, 0)
 		u.Tooltip(int(ex), 4, 132, topH-8, etip+fmt.Sprintf("\nПротивник (оценка по разведданным): ≈%.0f / ≈%.0f МВт. Подробно — вкладка «Разведка».", v.EnemyGen, v.EnemyUse))
 	}
 

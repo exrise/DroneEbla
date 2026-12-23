@@ -36,6 +36,7 @@ func (g *Game) trackMarks(v *sim.View, now time.Time) {
 		} else {
 			g.toastAt(n.Name+": метка на карте", true, n.X, n.Y)
 			g.mm.addMark(n.X, n.Y, now)
+			g.sound(sndMessage)
 		}
 		g.marks[n.ID] = at
 	}

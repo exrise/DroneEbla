@@ -113,8 +113,10 @@ type Game struct {
 	frameBottom    int                  // нижний край панели меню (логические единицы)
 	mm             miniMap              // миникарта
 	marks          map[uint64]time.Time // когда впервые показана метка союзника
-	rightTop       int                  // верхний край панелей справа снизу в прошлом кадре
-	rightTopCur    int                  // то же в текущем кадре (набирается при рисовании панелей)
+	snd            *soundPlayer         // nil, пока устройство не открывали
+	cues           soundCues
+	rightTop       int // верхний край панелей справа снизу в прошлом кадре
+	rightTopCur    int // то же в текущем кадре (набирается при рисовании панелей)
 	sel            Selection
 	mode           int
 	buildType      string
@@ -194,6 +196,7 @@ func New(cat *data.Catalog, m *world.MapData, dataDir, saveDir string) *Game {
 		scroll:   map[string]float64{},
 		layers:   map[string]bool{"fog": true, "ad": true, "sats": false, "logistics": false, "energy": false, "deposits": false},
 	}
+	g.ui.onClick = func() { g.sound(sndClick) }
 	g.initAutoShot()
 	g.portField.Text = strconv.Itoa(netplay.DefaultPort)
 	g.portField.Max = 5
@@ -261,6 +264,9 @@ func (g *Game) update() error {
 		return ebiten.Termination
 	}
 	g.flushSettings(false)
+	if g.snd == nil { // в первом кадре, а не в New: тестам и разбору настроек устройство не нужно
+		g.snd = newSoundPlayer()
+	}
 	t0 := time.Now()
 	defer func() { g.perf.updMs = ema(g.perf.updMs, float64(time.Since(t0).Microseconds())/1000) }()
 	in := &g.ui.in
@@ -840,6 +846,7 @@ func (g *Game) startGame(s netplay.Session) {
 	g.tutInit, g.tutOpen = false, false
 	g.mm = miniMap{}
 	g.marks = nil
+	g.cues = soundCues{}
 	g.victoryHidden = false
 	g.menuErr = ""
 	// Камера на центр карты.

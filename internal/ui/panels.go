@@ -539,7 +539,7 @@ func (g *Game) charts(x, y, w int) int {
 		g.ui.Tooltip(x, y, w, int(h)+8, fmt.Sprintf("%s за %s: от %s до %s.", title, fmtMin(t1-t0), format(lo), format(hi)))
 		y += int(h) + 14
 	}
-	chart("Территория, км²", color.RGBA{70, 130, 220, 255}, func(p sim.HistPoint) float64 { return float64(p.Tiles) * 25 }, func(v float64) string { return fmt.Sprintf("%.0f", v) })
+	chart("Территория, тыс. км²", color.RGBA{70, 130, 220, 255}, func(p sim.HistPoint) float64 { return float64(p.Tiles) * 25 / 1000 }, func(v float64) string { return fmt.Sprintf("%.1f", v) })
 	chart("Доход в час", color.RGBA{60, 150, 70, 255}, func(p sim.HistPoint) float64 { return p.Income }, g.money)
 	chart("Потери людей на фронте, тыс.", color.RGBA{200, 70, 50, 255}, func(p sim.HistPoint) float64 { return p.Losses }, func(v float64) string { return fmt.Sprintf("%.1f", v) })
 	return y
