@@ -278,9 +278,10 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 	u := &g.ui
 	mx, my := float64(u.in.mx), float64(u.in.my)
 	var hov *hoverItem
+	reach := 12.0 // радиус наведения: крупный значок ловится по всей площади
 	consider := func(kind string, id uint32, idx int, x, y float64, sx, sy float64) {
 		d := math.Hypot(sx-mx, sy-my)
-		if d < 12 && (hov == nil || d < hov.d) {
+		if d < reach && (hov == nil || d < hov.d) {
 			hov = &hoverItem{kind: kind, id: id, idx: idx, x: x, y: y, d: d}
 		}
 	}
@@ -359,6 +360,26 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 				a = 70
 			}
 			circle(dst, sx, sy, ut.RangeKm*z, withAlpha(sideColor(en), a), 1.2)
+		}
+	}
+	// Зоны РЛС: редкий пунктир — высокие цели, частый — низколетящие (дроны и крылатые ракеты).
+	if g.layers["ad"] {
+		radar := func(ut *data.UnitType, x, y float64, c color.RGBA) {
+			sx, sy := g.cam.ToScreen(x, y)
+			dashedCircle(dst, sx, sy, ut.RadarKm*z, withAlpha(c, 70), 16)
+			if k := math.Min(1, ut.RadarLow); k > 0 && ut.RadarKm*k*z >= 8 {
+				dashedCircle(dst, sx, sy, ut.RadarKm*k*z, withAlpha(c, 170), 7)
+			}
+		}
+		for _, un := range v.Units {
+			if ut := g.cat.UnitByID[un.Type]; ut.Kind == "radar" {
+				radar(ut, un.X, un.Y, sideColor(my2))
+			}
+		}
+		for _, c := range v.Contacts {
+			if ut := g.cat.UnitByID[c.Type]; c.Kind == 1 && ut != nil && ut.Kind == "radar" {
+				radar(ut, c.X, c.Y, sideColor(en))
+			}
 		}
 	}
 	// Логистика.
@@ -453,11 +474,21 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 		}
 		col := withAlpha(sideColor(en), a)
 		label := "?"
+		reach = 12
+		if z < farZoom && g.sel.ID != c.ID {
+			if bt := g.cat.BuildingByID[c.Type]; c.Kind == 0 && bt != nil && smallBuilding(bt) {
+				continue
+			}
+			if ut := g.cat.UnitByID[c.Type]; c.Kind == 1 && ut != nil && smallUnit(ut) {
+				continue
+			}
+		}
 		if c.Kind == 0 {
 			if c.Type != "" {
 				label = g.bShort(c.Type)
 			}
-			s := math.Max(4.5, math.Min(13, z*4))
+			s := math.Max(5, math.Min(16, z*4.5))
+			reach = math.Max(12, s*0.75+3)
 			if bt := g.cat.BuildingByID[c.Type]; bt != nil {
 				drawBuildingIcon(dst, bt, sx, sy, s, col, false)
 			} else {
@@ -472,7 +503,8 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 			} else if c.Class != "" {
 				label = "техн."
 			}
-			s := math.Max(4.5, math.Min(10, z*3))
+			s := math.Max(4.5, math.Min(13, z*3.6))
+			reach = math.Max(12, s+3)
 			sx, sy = math.Round(sx), math.Round(sy)
 			ring := math.Min(2.5, math.Max(1, s*0.25)) * mapLineK
 			diamond(dst, sx, sy, s, col)
@@ -493,7 +525,11 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 			continue
 		}
 		bt := g.cat.BuildingByID[b.Type]
-		s := math.Max(4.5, math.Min(14, z*4))
+		if z < farZoom && smallBuilding(bt) && !(g.sel.Kind == "building" && g.sel.ID == b.ID) {
+			continue
+		}
+		s := math.Max(5, math.Min(17, z*4.5))
+		reach = math.Max(12, s*0.75+3)
 		col := sideColor(my2)
 		if b.Built < 1 {
 			strokeRect(dst, sx-s/2, sy-s/2, s, s, col, 1.5)
@@ -529,8 +565,12 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 			continue
 		}
 		ut := g.cat.UnitByID[un.Type]
+		if z < farZoom && smallUnit(ut) && !(g.sel.Kind == "unit" && g.sel.ID == un.ID) && !g.multi[un.ID] {
+			continue
+		}
 		col := sideColor(my2)
-		w, h := math.Max(7, math.Min(22, z*6)), math.Max(5, math.Min(14, z*4))
+		w, h := math.Max(8, math.Min(26, z*6.5)), math.Max(6, math.Min(18, z*4.5))
+		reach = math.Max(12, w/2+3)
 		fillRect(dst, sx-w/2, sy-h/2, w, h, color.RGBA{245, 240, 225, 255})
 		strokeRect(dst, sx-w/2, sy-h/2, w, h, col, 2)
 		unitGlyph(dst, ut, sx, sy, h*0.32, col)
@@ -567,6 +607,7 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 		}
 		consider("unit", un.ID, 0, un.X, un.Y, sx, sy)
 	}
+	reach = 12
 	// Главный удар.
 	if v.HasMain {
 		sx, sy := g.cam.ToScreen(v.MainX, v.MainY)
@@ -1061,7 +1102,7 @@ func (g *Game) drawLayerButtons() {
 	u := &g.ui
 	layers := []struct{ key, name, tip string }{
 		{"fog", "Туман", "Затемнение неразведанных районов"},
-		{"ad", "ПВО", "Зоны поражения своих ПВО, РЭБ и известных ПВО противника"},
+		{"ad", "ПВО", "Зоны поражения своих ПВО, РЭБ и известных ПВО противника; пунктир — дальность РЛС (частый — по низким целям)"},
 		{"sats", "Спутники", "Трассы ближайших пролётов спутников обеих сторон"},
 		{"logistics", "Логистика", "Логистические узлы и их направления"},
 		{"energy", "Энергия", "Энергия областей: красный — дефицит (меньше 70%), жёлтый — частичная нехватка, зелёный — норма. У противника — оценка по разведданным (бледнее); нет цвета — данных нет"},

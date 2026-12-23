@@ -90,7 +90,7 @@
     "aircraft_orders": [
       {"id": "ru_su34", "name": "Бомбардировщик Су-34", "kind": "tactical", "cost": {"money": 40, "steel": 20, "electronics": 20}, "days": 5},
       {"id": "ru_su35", "name": "Истребитель Су-35С", "kind": "fighter", "cost": {"money": 40, "steel": 20, "electronics": 20}, "days": 5},
-      {"id": "ru_strat_repair", "name": "Ремонт дальнего бомбардировщика (Ту-95МС, Ту-22М3)", "kind": "strategic", "cost": {"money": 60}, "days": 7, "limit": 5}
+      {"id": "ru_strat_repair", "name": "Ремонт Ту-95МС / Ту-22М3", "kind": "strategic", "cost": {"money": 60}, "days": 7, "limit": 5}
     ],
     "aid": [],
     "escalation": {

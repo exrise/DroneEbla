@@ -247,6 +247,19 @@ func circle(dst *ebiten.Image, x, y, r float64, c color.Color, t float32) {
 	vector.StrokeCircle(dst, px(x), px(y), px(r), float32(math.Max(1, float64(t)*rs)), c, vecAA)
 }
 
+// dashedCircle — пунктирное кольцо с длиной штриха около dash пикселей.
+func dashedCircle(dst *ebiten.Image, x, y, r float64, c color.Color, dash float64) {
+	if r < 3 || offscreen(dst, (x-r)*rs, (y-r)*rs, (x+r)*rs, (y+r)*rs, 2) {
+		return
+	}
+	n := max(12, min(240, int(2*math.Pi*r/dash)))
+	n += n % 2
+	for i := 0; i < n; i += 2 {
+		a, b := 2*math.Pi*float64(i)/float64(n), 2*math.Pi*float64(i+1)/float64(n)
+		line(dst, x+r*math.Cos(a), y+r*math.Sin(a), x+r*math.Cos(b), y+r*math.Sin(b), c, 1)
+	}
+}
+
 func disc(dst *ebiten.Image, x, y, r float64, c color.Color) {
 	callStats.disc++
 	vector.FillCircle(dst, px(x), px(y), px(r), c, vecAA)

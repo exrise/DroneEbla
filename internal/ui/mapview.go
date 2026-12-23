@@ -169,7 +169,8 @@ func (r *MapRenderer) update(v *sim.View) {
 	}
 }
 
-// buildFront строит линию фронта по краям тайлов.
+// buildFront строит сглаженную линию фронта: рёбра тайлов на границе сторон связываются в цепочки,
+// и лесенка из них выравнивается. Правила игры остаются потайловыми, сглаживание — только на карте.
 func (r *MapRenderer) buildFront(owner []uint8) {
 	m := r.m
 	r.front = r.front[:0]
@@ -177,7 +178,9 @@ func (r *MapRenderer) buildFront(owner []uint8) {
 		c := m.Country[i]
 		return m.Terrain[i] == world.TerrainLand && (c == world.CountryUkraine || c == world.CountryRussia) && owner[i] != 0
 	}
-	ts := float32(m.TileKm)
+	// Рёбра сетки: вершина — угол тайла с номером ty*(W+1)+tx.
+	var edges [][2]int
+	vertex := func(tx, ty int) int { return ty*(m.W+1) + tx }
 	for ty := 0; ty < m.H; ty++ {
 		for tx := 0; tx < m.W; tx++ {
 			i := m.Idx(tx, ty)
@@ -185,13 +188,110 @@ func (r *MapRenderer) buildFront(owner []uint8) {
 				continue
 			}
 			if tx+1 < m.W && ground(i+1) && owner[i+1] != owner[i] {
-				r.front = append(r.front, float32(tx+1)*ts, float32(ty)*ts, float32(tx+1)*ts, float32(ty+1)*ts)
+				edges = append(edges, [2]int{vertex(tx+1, ty), vertex(tx+1, ty+1)})
 			}
 			if ty+1 < m.H && ground(i+m.W) && owner[i+m.W] != owner[i] {
-				r.front = append(r.front, float32(tx)*ts, float32(ty+1)*ts, float32(tx+1)*ts, float32(ty+1)*ts)
+				edges = append(edges, [2]int{vertex(tx, ty+1), vertex(tx+1, ty+1)})
 			}
 		}
 	}
+	ts := float32(m.TileKm)
+	for _, chain := range chainEdges(edges) {
+		pts := make([][2]float32, len(chain))
+		for k, v := range chain {
+			pts[k] = [2]float32{float32(v%(m.W+1)) * ts, float32(v/(m.W+1)) * ts}
+		}
+		pts = smoothLine(pts)
+		for k := 1; k < len(pts); k++ {
+			r.front = append(r.front, pts[k-1][0], pts[k-1][1], pts[k][0], pts[k][1])
+		}
+	}
+}
+
+// chainEdges связывает рёбра в ломаные: сначала от концов и развилок, затем замкнутые кольца.
+func chainEdges(edges [][2]int) [][]int {
+	at := map[int][]int{} // вершина → номера её рёбер
+	var order []int
+	for k, e := range edges {
+		for _, v := range e {
+			if at[v] == nil {
+				order = append(order, v)
+			}
+			at[v] = append(at[v], k)
+		}
+	}
+	used := make([]bool, len(edges))
+	walk := func(v int) []int {
+		chain := []int{v}
+		for {
+			next := -1
+			for _, k := range at[v] {
+				if !used[k] {
+					next = k
+					break
+				}
+			}
+			if next < 0 {
+				return chain
+			}
+			used[next] = true
+			if v == edges[next][0] {
+				v = edges[next][1]
+			} else {
+				v = edges[next][0]
+			}
+			chain = append(chain, v)
+			if len(at[v]) != 2 {
+				return chain
+			}
+		}
+	}
+	var out [][]int
+	for _, loops := range []bool{false, true} {
+		for _, v := range order {
+			if !loops && len(at[v]) == 2 {
+				continue
+			}
+			for {
+				c := walk(v)
+				if len(c) < 2 {
+					break
+				}
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// smoothLine выравнивает лесенку: берёт середины рёбер и дважды срезает углы. Концы открытой линии остаются на месте.
+func smoothLine(pts [][2]float32) [][2]float32 {
+	if len(pts) < 3 {
+		return pts
+	}
+	closed := pts[0] == pts[len(pts)-1]
+	mix := func(a, b [2]float32, t float32) [2]float32 {
+		return [2]float32{a[0] + (b[0]-a[0])*t, a[1] + (b[1]-a[1])*t}
+	}
+	// pass заменяет каждое ребро точками на долях ts и восстанавливает концы.
+	pass := func(in [][2]float32, ts ...float32) [][2]float32 {
+		out := make([][2]float32, 0, len(in)*len(ts)+2)
+		if !closed {
+			out = append(out, in[0])
+		}
+		for k := 1; k < len(in); k++ {
+			for _, t := range ts {
+				out = append(out, mix(in[k-1], in[k], t))
+			}
+		}
+		if closed {
+			return append(out, out[0])
+		}
+		return append(out, in[len(in)-1])
+	}
+	pts = pass(pts, 0.5)
+	pts = pass(pts, 0.25, 0.75)
+	return pass(pts, 0.25, 0.75)
 }
 
 // drawBase рисует подложку и тайловые слои.
@@ -205,6 +305,9 @@ func (r *MapRenderer) drawBase(dst *ebiten.Image, cam *Camera, layers map[string
 	ownA := float32(math.Max(0.5, math.Min(1, 0.45+0.6*cam.Z)))
 	tile := func(img *ebiten.Image) {
 		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterNearest}
+		if img == r.ownerImg || img == r.fogImg {
+			op.Filter = ebiten.FilterLinear // мягкий край заливки и тумана вместо лесенки
+		}
 		if img == r.ownerImg {
 			op.ColorScale.ScaleAlpha(ownA)
 		}
