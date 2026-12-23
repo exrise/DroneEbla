@@ -376,10 +376,15 @@ func (w *World) agents(s int, dtMin float64) {
 		k = 2.5
 	}
 	sd.AgentTimer += dtMin * k
+	// Первая оценка сил противника — с началом войны, дальше вместе с донесениями агентуры.
+	if sd.EnemyEstAt == 0 {
+		w.estimateEnemy(s)
+	}
 	if sd.AgentTimer < r.AgentEveryH*60 {
 		return
 	}
 	sd.AgentTimer = 0
+	w.estimateEnemy(s)
 	// Агентура сообщает только новое: неизвестные объекты и стройки, изменившееся состояние
 	// повреждённых объектов, появившиеся или сменившие позицию ПВО и пусковые.
 	var ids []uint32

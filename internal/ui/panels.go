@@ -296,7 +296,7 @@ func (g *Game) tabFront(x, y, w int) int {
 		}
 		y += 30
 	}
-	return y + 4
+	return g.charts(x, y+4, w)
 }
 
 func (g *Game) dirAt(x, y float64) int {
@@ -446,6 +446,64 @@ func (g *Game) tabOrders(x, y, w int) int {
 		}
 		y += 6
 	}
+	return y
+}
+
+// powerBreakdown — из чего складывается мощь направления.
+func (g *Game) powerBreakdown(d int) string {
+	v := g.view
+	f := v.Front[d]
+	armorK, artK := 1.0, 1.0
+	note := ""
+	if v.Res[data.ResFuel] < 1 {
+		armorK = 0.3
+		note += " Нет топлива: техника почти стоит."
+	}
+	if v.Res[data.ResAmmo] < 1 {
+		artK = 0.2
+		note += " Нет боеприпасов: артиллерия почти молчит."
+	}
+	return fmt.Sprintf("%s: люди %.0f + бронетехника %.0f + артиллерия %.0f + FPV %.0f\nЗатем × снабжение %.0f%%, × мораль %.2f, × авиация %.2f = %.0f.%s",
+		sim.DirNames[d], f.Men, f.Armor*0.03*armorK, f.Artillery*0.05*artK, f.FPVPow*0.003,
+		f.Supply*100, sim.MoraleFront(g.cat.Rules, v.Morale), f.Air, f.Power, note)
+}
+
+// charts — графики партии: своя территория, доход и потери людей.
+func (g *Game) charts(x, y, w int) int {
+	v := g.view
+	if len(v.History) < 2 {
+		return y
+	}
+	y = g.header("Динамика", x, y)
+	chart := func(title string, c color.RGBA, val func(sim.HistPoint) float64, format func(float64) string) {
+		lo, hi := math.Inf(1), math.Inf(-1)
+		for _, p := range v.History {
+			lo, hi = math.Min(lo, val(p)), math.Max(hi, val(p))
+		}
+		drawText(g.ui.screen, title, float64(x), float64(y), 13, colDim, 0)
+		drawText(g.ui.screen, format(val(v.History[len(v.History)-1])), float64(x+w), float64(y), 13, colText, 2)
+		y += 18
+		const h = 40.0
+		g.ui.card(float64(x), float64(y), float64(w), h+8, color.RGBA{255, 255, 255, 60}, 0)
+		t0, t1 := v.History[0].Time, v.History[len(v.History)-1].Time
+		px, py := 0.0, 0.0
+		for i, p := range v.History {
+			qx := float64(x) + 4 + (p.Time-t0)/math.Max(1, t1-t0)*float64(w-8)
+			qy := float64(y) + 4 + h/2
+			if hi > lo {
+				qy = float64(y) + 4 + h*(1-(val(p)-lo)/(hi-lo))
+			}
+			if i > 0 {
+				line(g.ui.screen, px, py, qx, qy, c, 1.5)
+			}
+			px, py = qx, qy
+		}
+		g.ui.Tooltip(x, y, w, int(h)+8, fmt.Sprintf("%s за %s: от %s до %s.", title, fmtMin(t1-t0), format(lo), format(hi)))
+		y += int(h) + 14
+	}
+	chart("Территория, км²", color.RGBA{70, 130, 220, 255}, func(p sim.HistPoint) float64 { return float64(p.Tiles) * 25 }, func(v float64) string { return fmt.Sprintf("%.0f", v) })
+	chart("Доход в час", color.RGBA{60, 150, 70, 255}, func(p sim.HistPoint) float64 { return p.Income }, g.money)
+	chart("Потери людей на фронте, тыс.", color.RGBA{200, 70, 50, 255}, func(p sim.HistPoint) float64 { return p.Losses }, func(v float64) string { return fmt.Sprintf("%.1f", v) })
 	return y
 }
 
@@ -1366,7 +1424,7 @@ func (g *Game) frontTable(x, y, w int) int {
 	nd := sim.NumDir
 	cw := (w - lw) / nd
 	col := func(d int) float64 { return float64(x + lw + d*cw + cw/2) }
-	u.card(float64(x-6), float64(y-6), float64(w+12), 298, color.RGBA{255, 255, 255, 90}, 0)
+	u.card(float64(x-6), float64(y-6), float64(w+12), 318, color.RGBA{255, 255, 255, 90}, 0)
 	for d := 0; d < nd; d++ {
 		drawBold(u.screen, sim.DirNames[d], col(d), float64(y), 12, colText, 1)
 	}
@@ -1431,7 +1489,31 @@ func (g *Game) frontTable(x, y, w int) int {
 		return fmt.Sprintf("%.0f%%", f.Supply*100), colorForFrac(f.Supply)
 	})
 	row("Авиация", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("×%.2f", f.Air), colText })
+	for d := 0; d < nd; d++ {
+		u.Tooltip(x+lw+d*cw, y-2, cw, 20, g.powerBreakdown(d))
+	}
 	row("Мощь", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%.0f", f.Power), colText })
+	if v.EnemyEstAt > 0 {
+		for d := 0; d < nd; d++ {
+			est := "—"
+			c := color.Color(colDim)
+			if e := v.EnemyEst[d]; e > 0 {
+				est = fmt.Sprintf("≈%.0f", e)
+				switch p := v.Front[d].Power; {
+				case e > p*1.25:
+					c = colBad
+				case e < p*0.8:
+					c = colGood
+				default:
+					c = colText
+				}
+			}
+			drawText(u.screen, est, col(d), float64(y), 14, c, 1)
+		}
+		drawText(u.screen, "Враг (разведка)", float64(x), float64(y), 13, colDim, 0)
+		u.Tooltip(x, y-2, lw+nd*cw, 20, fmt.Sprintf("Мощь противника по данным разведки: грубая оценка, ошибка до 20%%. Обновлена %s назад; обновляется вместе с донесениями агентуры (с финансированием — чаще).", fmtMin(v.Time-v.EnemyEstAt)))
+		y += 20
+	}
 	row("Тайлов фронта", func(f sim.Direction) (string, color.Color) { return fmt.Sprintf("%d", f.Tiles), colText })
 	row("За час, км²", func(f sim.Direction) (string, color.Color) {
 		c := colText

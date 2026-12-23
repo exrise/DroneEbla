@@ -459,3 +459,45 @@ func TestAircraftNeedRoom(t *testing.T) {
 		t.Fatalf("самолёты не сели: %v, в пути %+v", got, sd.Deliveries)
 	}
 }
+
+// Графики пополняются раз в три часа, а оценка силы противника приходит с ошибкой не больше 20% (плюс округление).
+func TestHistoryAndEnemyEstimate(t *testing.T) {
+	w := newWarWorld(t)
+	for i := 0; i < 13; i++ {
+		w.Step(60)
+	}
+	v := w.BuildView(0, 0)
+	if len(v.History) < 4 || v.History[0].Tiles == 0 || v.History[0].Income <= 0 {
+		t.Fatalf("history: %+v", v.History)
+	}
+	if v.EnemyEstAt == 0 {
+		t.Fatal("no enemy estimate")
+	}
+	seen := 0
+	for d := 0; d < NumDir; d++ {
+		w.estimateEnemy(0)
+		real, est := w.Sides[1].Dirs[d].Power, w.Sides[0].EnemyEst[d]
+		if w.Sides[1].Dirs[d].Tiles == 0 {
+			continue
+		}
+		seen++
+		if est < real*0.74 || est > real*1.26 {
+			t.Errorf("direction %d: estimate %.0f, real %.1f", d, est, real)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no front directions checked")
+	}
+}
+
+func TestHistoryIsBounded(t *testing.T) {
+	w := newWarWorld(t)
+	for i := 0; i < histMax*3; i++ {
+		w.Time += histEveryMin
+		w.history()
+	}
+	h := w.Sides[0].History
+	if len(h) > histMax || len(h) < histMax/2 {
+		t.Fatalf("history length %d", len(h))
+	}
+}
