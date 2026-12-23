@@ -276,10 +276,6 @@ func (a *AI) mobilizeSmart(w *sim.World, v *sim.View, men, money float64) {
 		}
 		cheap := mb.Morale >= 0 && mb.Labor <= 0.001
 		price := sim.MobPrice(mb, v.MobCalls[mb.ID], v.Time)
-		// Подорожавший вдвое набор берём, только когда людей на фронте совсем мало.
-		if price > 2*mb.Money && men >= a.peakMen*0.6 {
-			continue
-		}
 		switch {
 		case cheap:
 			// Бедность не повод оставлять фронт без людей: если людей мало, хватает самой цены меры.
