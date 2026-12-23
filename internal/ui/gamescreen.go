@@ -105,6 +105,9 @@ func (g *Game) gameKeys() {
 			g.toggleGameMenu()
 		}
 	}
+	if inpututil.IsKeyJustPressed(ebiten.KeyG) && g.view != nil && g.view.Mates > 1 && !g.techOpen {
+		g.mode = modeMark
+	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyF5) {
 		g.quickSave()
 	}
@@ -163,6 +166,7 @@ func (g *Game) drawGame() {
 		}
 	}
 	g.evInit = true
+	g.trackMarks(v, time.Now())
 	g.rend.update(v)
 	g.smooth.update(v, time.Now())
 	g.autosaveTick()
@@ -173,6 +177,7 @@ func (g *Game) drawGame() {
 	mapImg.Fill(colSea)
 	g.rend.drawBase(mapImg, &g.cam, g.layers, v)
 	hov := g.drawEntities(mapImg)
+	g.drawMarks(mapImg)
 	g.drawSelRect()
 
 	g.glassPrep(u.screen)
@@ -685,6 +690,9 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 	if g.mode == modeFort {
 		drawTextHalo(dst, "Укрепления: зажмите ЛКМ и ведите по своим тайлам. ПКМ/Esc — выход", mx+14, my, 12, colMapText, color.White, 0)
 	}
+	if g.mode == modeMark {
+		drawTextHalo(dst, "Щёлкните место, чтобы показать его союзникам", mx+14, my, 13, colMapText, color.White, 0)
+	}
 	if g.mode == modeMain {
 		drawTextHalo(dst, "Укажите направление главного удара", mx+14, my, 13, colMapText, color.White, 0)
 	}
@@ -820,6 +828,10 @@ func (g *Game) mapInput(hov *hoverItem) {
 			g.send(sim.Command{Kind: sim.CmdMainEffort, Int: 1, X: wx, Y: wy})
 			g.mode = modeNone
 			return
+		case modeMark:
+			g.send(sim.Command{Kind: sim.CmdMark, X: wx, Y: wy})
+			g.mode = modeNone
+			return
 		case modePlace:
 			g.send(sim.Command{Kind: sim.CmdPlace, Item: g.placeType, X: wx, Y: wy})
 			return
@@ -857,7 +869,7 @@ func (g *Game) mapInput(hov *hoverItem) {
 				g.strike.Pts = g.strike.Pts[:n-1]
 			}
 			return
-		case modeBuild, modeMain, modePlace, modePalantir:
+		case modeBuild, modeMain, modePlace, modePalantir, modeMark:
 			g.mode = modeNone
 			return
 		}

@@ -1182,6 +1182,9 @@ func (g *Game) tabIntel(x, y, w int) int {
 func (g *Game) tabLog(x, y, w int) int {
 	u := &g.ui
 	v := g.view
+	if v.Mates > 1 || len(v.Team) > 0 {
+		y = g.teamBlock(x, y, w)
+	}
 	y = g.header("Журнал событий", x, y)
 	for i := len(v.Events) - 1; i >= 0; i-- {
 		e := v.Events[i]

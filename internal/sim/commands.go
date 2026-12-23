@@ -65,6 +65,7 @@ const (
 	CmdPalantirSuggest = "palantir_suggest" // рассчитать предложения целей, боеприпасов и количества
 	CmdFireMode        = "fire_mode"        // ID — комплекс ПВО, Int — режим огня 0–2
 	CmdReady           = "ready"            // Int 1/0 — готовность к старту
+	CmdMark            = "mark"             // X, Y — метка на карте для союзников
 )
 
 // Apply выполняет приказ. Возвращает текст ошибки ("" — успех).
@@ -127,6 +128,10 @@ func (w *World) apply(c Command) string {
 		return w.unplace(s, c.ID)
 	case CmdReady:
 		return w.ready(s, c.Int != 0)
+	case CmdMark: // сама метка пишется в журнал команды хостом
+		if w.tileOf(c.X, c.Y) < 0 {
+			return "Метку ставят на карте"
+		}
 	case CmdRepair:
 		b, ok := w.Buildings[c.ID]
 		if !ok || b.Side != s {

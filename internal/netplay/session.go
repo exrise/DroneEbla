@@ -267,7 +267,11 @@ func LocalIPs() []string {
 
 // Host — локальная симуляция; при сетевой игре принимает до 5 клиентов (до 3 игроков на сторону).
 type Host struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// lobbyMu держится от снимка лобби до его отправки: иначе два одновременных изменения могли уйти клиенту
+	// в обратном порядке, и у него навсегда оставался старый состав (а без своей стороны он не шлёт приказы).
+	// Берётся раньше mu.
+	lobbyMu  sync.Mutex
 	w        *sim.World
 	side     int // сторона хоста
 	sandbox  bool
@@ -418,9 +422,11 @@ func (h *Host) greet(c net.Conn) {
 		c.Close()
 		return
 	}
+	h.lobbyMu.Lock() // пока новичок не получил приветствие, ему не шлют ничего другого
 	h.mu.Lock()
 	if len(h.players) >= 2*MaxPerSide-1 {
 		h.mu.Unlock()
+		h.lobbyMu.Unlock()
 		k.send(&Msg{Welcome: &Welcome{Error: "в игре уже 6 игроков"}})
 		c.Close()
 		return
@@ -435,6 +441,7 @@ func (h *Host) greet(c net.Conn) {
 	h.mu.Unlock()
 	k.send(&Msg{Welcome: &Welcome{ID: p.id}})
 	k.send(&Msg{Lobby: ls})
+	h.lobbyMu.Unlock()
 	h.broadcastLobby(p.id)
 	go h.readPlayer(p)
 }
@@ -535,6 +542,8 @@ func (h *Host) lobbyFor(id int) *LobbyState {
 
 // broadcastLobby рассылает лобби всем клиентам, кроме except (−1 — всем).
 func (h *Host) broadcastLobby(except int) {
+	h.lobbyMu.Lock()
+	defer h.lobbyMu.Unlock()
 	h.mu.Lock()
 	type out struct {
 		k  *conn
@@ -638,7 +647,7 @@ func (h *Host) readPlayer(p *player) {
 				if h.cmdHook != nil {
 					h.cmdHook(c)
 				}
-				e = h.safeApply(c)
+				e = h.apply(c, p.name)
 			}
 			h.mu.Unlock()
 			if e != "" {
@@ -646,6 +655,22 @@ func (h *Host) readPlayer(p *player) {
 			}
 		}
 	}
+}
+
+// apply выполняет приказ игрока. Если за сторону играют несколько человек, он записывается в журнал команды
+// с именем игрока. Вызывается под блокировкой.
+func (h *Host) apply(c sim.Command, name string) string {
+	var note sim.TeamNote
+	ok := false
+	if h.network && h.humans(c.Side) > 1 {
+		note, ok = h.w.DescribeCommand(c)
+	}
+	e := h.safeApply(c)
+	if e == "" && ok {
+		note.Name = name
+		h.w.AddTeamNote(c.Side, note)
+	}
+	return e
 }
 
 // running — идёт ли время: партия началась и у каждой стороны есть живой игрок.
@@ -775,6 +800,8 @@ func (h *Host) crashText() string {
 
 // broadcastNotice рассылает всем игрокам текстовое сообщение.
 func (h *Host) broadcastNotice(text string) {
+	h.lobbyMu.Lock()
+	defer h.lobbyMu.Unlock()
 	h.mu.Lock()
 	var ks []*conn
 	for _, p := range h.players {
@@ -805,6 +832,7 @@ func (h *Host) collectViews() []outView {
 			continue
 		}
 		base := h.w.BuildView(side, minEv)
+		base.Mates = h.humans(side)
 		for _, p := range due {
 			vv := *base
 			vv.Events = nil
@@ -836,6 +864,9 @@ func (h *Host) View() *sim.View {
 		return h.view
 	}
 	h.view = h.w.BuildView(h.side, 0)
+	if h.network {
+		h.view.Mates = h.humans(h.side)
+	}
 	h.viewAt = time.Now()
 	return h.view
 }
@@ -852,7 +883,7 @@ func (h *Host) Send(c sim.Command) {
 	if c.Kind == sim.CmdSurrender && h.humans(h.side) > 1 {
 		e = SurrenderTeamMsg
 	} else {
-		e = h.safeApply(c)
+		e = h.apply(c, h.hostName())
 	}
 	h.view = nil
 	if e != "" {

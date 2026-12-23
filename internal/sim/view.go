@@ -106,6 +106,8 @@ type View struct {
 	History     []HistPoint
 	EnemyEst    [NumDir]float64 // оценка силы противника по разведке (грубая)
 	EnemyEstAt  float64         // когда обновлялась (0 — оценки ещё нет)
+	Team        []TeamNote      // приказы команды и метки
+	Mates       int             // сколько людей играет за эту сторону (заполняет хост)
 	PropReady   float64
 	RegionPower map[int]float64
 	// Оценка энергии противника по разведданным (только известные объекты).
@@ -170,7 +172,7 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 		ResRate: sd.ResRate, ResFund: sd.ResFund, AgentFund: sd.AgentFund,
 		Effects: copyMap(sd.Effects), Deliveries: append([]Delivery{}, sd.Deliveries...),
 		ImportCount: copyInt(sd.ImportCount), AidDone: copyBool(sd.AidDone), AutoImport: copyBool(sd.AutoImport), KeepStock: copyBool(sd.KeepStock), LowInterceptor: w.lowThresholds(s),
-		MobUsed: copyInt(sd.MobUsed), MobReady: copyMap(sd.MobReady), MobCalls: copyCalls(sd.MobCalls), AirUsed: copyInt(sd.AirUsed), History: append([]HistPoint(nil), sd.History...), EnemyEst: sd.EnemyEst, EnemyEstAt: sd.EnemyEstAt, PropReady: sd.PropReady,
+		MobUsed: copyInt(sd.MobUsed), MobReady: copyMap(sd.MobReady), MobCalls: copyCalls(sd.MobCalls), AirUsed: copyInt(sd.AirUsed), History: append([]HistPoint(nil), sd.History...), EnemyEst: sd.EnemyEst, EnemyEstAt: sd.EnemyEstAt, Team: append([]TeamNote(nil), sd.Team...), PropReady: sd.PropReady,
 		RegionPower: map[int]float64{},
 	}
 	for k, x := range sd.RegionPower {

@@ -47,6 +47,7 @@ const (
 	modeMain
 	modePlace    // расстановка резерва перед стартом
 	modePalantir // планирование удара через «Палантир»
+	modeMark     // метка на карте для союзников
 )
 
 // Selection — выбранный объект.
@@ -100,19 +101,20 @@ type Game struct {
 	layoutN        int
 	renderScale    float64 // физических пикселей на логическую единицу интерфейса
 	perf           perfStats
-	menuOpen       bool               // окно меню в партии
-	menuPaused     bool               // меню поставило игру на паузу (снять при закрытии)
-	leftLayer      *ebiten.Image      // прозрачный слой содержимого левой панели (затухание у кромок)
-	menuPage       int                // 0 — меню, 1 — настройки, 2 — подтверждение выхода, 3 — подтверждение капитуляции
-	victoryHidden  bool               // окно итогов скрыто («Смотреть карту»)
-	techOpen       bool               // открыто окно исследований
-	scroll         map[string]float64 // цель прокрутки панелей (пикселей)
-	scrollV        map[string]float64 // показанное смещение: плавно догоняет цель
-	sbGrab         float64            // за какую точку ползунка прокрутки взялись
-	frameBottom    int                // нижний край панели меню (логические единицы)
-	mm             miniMap            // миникарта
-	rightTop       int                // верхний край панелей справа снизу в прошлом кадре
-	rightTopCur    int                // то же в текущем кадре (набирается при рисовании панелей)
+	menuOpen       bool                 // окно меню в партии
+	menuPaused     bool                 // меню поставило игру на паузу (снять при закрытии)
+	leftLayer      *ebiten.Image        // прозрачный слой содержимого левой панели (затухание у кромок)
+	menuPage       int                  // 0 — меню, 1 — настройки, 2 — подтверждение выхода, 3 — подтверждение капитуляции
+	victoryHidden  bool                 // окно итогов скрыто («Смотреть карту»)
+	techOpen       bool                 // открыто окно исследований
+	scroll         map[string]float64   // цель прокрутки панелей (пикселей)
+	scrollV        map[string]float64   // показанное смещение: плавно догоняет цель
+	sbGrab         float64              // за какую точку ползунка прокрутки взялись
+	frameBottom    int                  // нижний край панели меню (логические единицы)
+	mm             miniMap              // миникарта
+	marks          map[uint64]time.Time // когда впервые показана метка союзника
+	rightTop       int                  // верхний край панелей справа снизу в прошлом кадре
+	rightTopCur    int                  // то же в текущем кадре (набирается при рисовании панелей)
 	sel            Selection
 	mode           int
 	buildType      string
@@ -837,6 +839,7 @@ func (g *Game) startGame(s netplay.Session) {
 	g.helpStart, g.helpPinned, g.helpOpen = time.Now(), false, true
 	g.tutInit, g.tutOpen = false, false
 	g.mm = miniMap{}
+	g.marks = nil
 	g.victoryHidden = false
 	g.menuErr = ""
 	// Камера на центр карты.

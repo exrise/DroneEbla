@@ -291,6 +291,7 @@ type Side struct {
 	History        []HistPoint          // снимки для графиков
 	EnemyEst       [NumDir]float64      // разведывательная оценка силы противника на направлениях
 	EnemyEstAt     float64              // когда оценка обновлялась (0 — ещё нет)
+	Team           []TeamNote           // кто что приказал и метки союзникам
 	PropReady      float64              // время, с которого доступна следующая кампания
 	MoraleHist     map[string][]float64 // время недавних успехов по видам (убывающая отдача)
 	CitySeen       map[int]int          // сколько раз сторона брала город
