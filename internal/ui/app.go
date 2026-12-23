@@ -400,7 +400,7 @@ func (g *Game) menuFrame(title string) (int, int) {
 	cx := u.W / 2
 	g.drawLogo(float64(cx), 34)
 	drawText(u.screen, "Война на истощение: экономика, дроны и ПВО", float64(cx), 104, 17, colDim, 1)
-	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 560, sceneLoad: 640, sceneLobby: 520, sceneSettings: 770}[g.scene]
+	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 370, sceneLoad: 640, sceneLobby: 520, sceneSettings: 770}[g.scene]
 	if ph == 0 || ph > u.H-150-24 {
 		ph = u.H - 150 - 24
 	}
@@ -494,9 +494,11 @@ func (g *Game) drawMenu() {
 }
 
 // sidePicker — «Ваша сторона» и две кнопки в одной строке по центру.
-func (g *Game) sidePicker(cx, y int) {
+func (g *Game) sidePicker(cx, y int) { g.sidePickerLabel(cx, y, "Ваша сторона:") }
+
+func (g *Game) sidePickerLabel(cx, y int, label string) {
 	u := &g.ui
-	drawText(u.screen, "Ваша сторона:", float64(cx-menuW/2+20), float64(y+9), 16, colText, 0)
+	drawText(u.screen, label, float64(cx-menuW/2+20), float64(y+9), 16, colText, 0)
 	if u.ButtonState(cx-30, y, 130, 36, "Россия", g.menuSide == data.RU, true) {
 		g.menuSide = data.RU
 	}
@@ -742,7 +744,7 @@ func (g *Game) listSaves() []string {
 func (g *Game) drawLoad() {
 	u := &g.ui
 	cx, y := g.menuFrame("Загрузка сохранения")
-	g.sidePicker(cx, y)
+	g.sidePickerLabel(cx, y, "Сторона по сети:")
 	y += 52
 	drawText(u.screen, "Порт:", float64(cx-menuW/2+20), float64(y+9), 16, colText, 0)
 	g.portField.Draw(u, cx-30, y, 130, 36)
@@ -750,28 +752,32 @@ func (g *Game) drawLoad() {
 	if len(g.saves) == 0 {
 		g.centerText("Сохранений нет (папка saves рядом с игрой)", cx, float64(ly), menuW, 14, colDim)
 	}
-	rows := (u.H - ly - 150) / 38
-	if rows > 10 {
-		rows = 10
-	}
-	if rows < 3 {
-		rows = 3
-	}
-	for i, f := range g.saves {
-		if i >= rows {
-			break
+	// Список прокручивается; «Назад» и ошибка всегда внизу панели.
+	by := g.frameBottom - 90
+	area := image.Rect(cx-menuW/2, ly, cx+menuW/2+12, max(ly+38, by-12))
+	sc := int(g.scrollBegin("saves", area, 38))
+	old := u.screen
+	u.screen = u.sub(area.Min.X, area.Min.Y, area.Dx(), area.Dy())
+	u.clip = area
+	saves := g.saves // удаление или загрузка заменяют список
+	for i, f := range saves {
+		ry := ly + i*38 - sc
+		if ry+32 < area.Min.Y || ry > area.Max.Y {
+			continue
 		}
-		if u.Button(cx-menuW/2+10, ly+i*38, menuW-170, 32, fitText(saveLabel(f), 14, float64(menuW-190))) {
+		if u.Button(cx-menuW/2+10, ry, menuW-170, 32, fitText(saveLabel(f), 14, float64(menuW-190))) {
+			g.openSave(f)
+		}
+		u.Tooltip(cx-menuW/2+10, ry, menuW-170, 32, "Открыть в том режиме, в котором партия сохранена.")
+		if u.Button(cx+menuW/2-150, ry, 100, 32, "По сети") {
 			g.loadSave(f, false)
 		}
-		if u.Button(cx+menuW/2-150, ly+i*38, 100, 32, "без сети") {
-			g.loadSave(f, true)
-		}
+		u.Tooltip(cx+menuW/2-150, ry, 100, 32, "Открыть как сетевую игру: стороной и портом, выбранными сверху.")
 		del := "×"
 		if g.delArm == f {
 			del = "?"
 		}
-		if u.ButtonState(cx+menuW/2-44, ly+i*38, 34, 32, del, g.delArm == f, true) {
+		if u.ButtonState(cx+menuW/2-44, ry, 34, 32, del, g.delArm == f, true) {
 			if g.delArm == f {
 				deleteSave(f)
 				g.delArm = ""
@@ -780,13 +786,15 @@ func (g *Game) drawLoad() {
 				g.delArm = f
 			}
 		}
-		u.Tooltip(cx+menuW/2-44, ly+i*38, 34, 32, "Удалить сохранение (нажмите ещё раз, чтобы подтвердить)")
+		u.Tooltip(cx+menuW/2-44, ry, 34, 32, "Удалить сохранение (нажмите ещё раз, чтобы подтвердить)")
 	}
-	by := ly + rows*38 + 14
+	u.screen = old
+	u.clip = image.Rectangle{}
+	g.scrollEnd("saves", area, float64(len(g.saves)*38), 0)
 	if u.Button(cx-100, by, 200, 42, "Назад") {
 		g.scene = sceneMenu
 	}
-	g.menuError(cx, by+58)
+	g.menuError(cx, by+54)
 }
 
 func (g *Game) loadSave(path string, sandbox bool) {

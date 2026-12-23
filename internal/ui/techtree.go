@@ -19,7 +19,7 @@ import (
 
 const (
 	cardW   = 224
-	cardH   = 184
+	cardH   = 202
 	cardGap = 8
 )
 
@@ -298,7 +298,7 @@ func (g *Game) drawCard(v *sim.View, c techCard, st, prev []stat, x, y int, area
 	ty := y + 42
 	if len(st) == 0 && c.tech != nil {
 		for _, l := range wrap(c.tech.Desc, 12, cardW-14) {
-			if ty > y+cardH-50 {
+			if ty > y+cardH-66 {
 				break
 			}
 			drawText(u.screen, l, float64(x+7), float64(ty), 12, colDim, 0)
@@ -332,6 +332,16 @@ func (g *Game) drawCard(v *sim.View, c techCard, st, prev []stat, x, y int, area
 			drawText(u.screen, "("+sign+dt+")", float64(x+cardW-12)-textWidth(val, 12), float64(ty), 11, col, 2)
 		}
 		ty += 16
+	}
+	// Цена — не только деньги: остальные ресурсы отдельной строкой над подвалом.
+	if cost, _, _, ok := g.cat.ItemCost(c.item); ok {
+		if x2 := extraCost(cost); x2 != "" {
+			s := "Ещё: " + x2
+			if b := g.cat.ItemBatch(c.item); b > 1 {
+				s += fmt.Sprintf(" (за %g шт)", b)
+			}
+			drawText(u.screen, fitText(s, 11, cardW-14), float64(x+7), float64(y+cardH-48), 11, colDim, 0)
+		}
 	}
 
 	// Подвал: состояние или кнопка.

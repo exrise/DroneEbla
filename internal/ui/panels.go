@@ -324,6 +324,42 @@ func (g *Game) mobReady(mb data.Mobilization) string {
 	return ""
 }
 
+// extraCost — всё, что нужно сверх денег, коротко: «сталь 5 · эл. 3 · боепр. 2».
+func extraCost(r data.Res) string {
+	short := [data.NumRes]string{"", "топливо", "сталь", "эл.", "боепр."}
+	s := ""
+	for i := data.ResFuel; i < data.NumRes; i++ {
+		if r[i] > 0 {
+			if s != "" {
+				s += " · "
+			}
+			s += fmt.Sprintf("%s %g", short[i], math.Round(r[i]*10)/10)
+		}
+	}
+	return s
+}
+
+// priceLine — полная цена одной строкой для списка госзаказа.
+func priceLine(side int, r data.Res, batch float64) string {
+	s := ""
+	if r[data.ResMoney] > 0 {
+		s = data.MoneyText(side, r[data.ResMoney])
+	}
+	if x := extraCost(r); x != "" {
+		if s != "" {
+			s += " · "
+		}
+		s += x
+	}
+	if s == "" {
+		s = "бесплатно"
+	}
+	if batch > 1 {
+		s += fmt.Sprintf(" за %g шт", batch)
+	}
+	return s
+}
+
 func resText(side int, r data.Res) string {
 	s := ""
 	for i, x := range r {
@@ -432,7 +468,7 @@ func (g *Game) tabOrders(x, y, w int) int {
 			}
 			cost, _, pts, _ := g.cat.ItemCost(it.id)
 			drawText(u.screen, fitText(g.cat.ItemName(it.id), 13, float64(w-130)), float64(x+6), float64(y), 13, colText, 0)
-			u.Tooltip(x, y, w-130, 18, fmt.Sprintf("%s\nСтоимость: %s\nМощность: %.1f очков\n%s", g.cat.ItemName(it.id), resText(g.view.Side, cost), pts, g.itemDesc(it.id)))
+			u.Tooltip(x, y, w-130, 36, fmt.Sprintf("%s\nСтоимость: %s\nМощность: %.1f очков\n%s", g.cat.ItemName(it.id), resText(g.view.Side, cost), pts, g.itemDesc(it.id)))
 			if u.Button(x+w-124, y-2, 38, 20, "+1") {
 				g.send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 1})
 			}
@@ -442,7 +478,9 @@ func (g *Game) tabOrders(x, y, w int) int {
 			if u.Button(x+w-38, y-2, 38, 20, "∞") {
 				g.send(sim.Command{Kind: sim.CmdOrderAdd, Item: it.id, Count: 0})
 			}
-			y += 22
+			y += 20
+			drawText(u.screen, fitText(priceLine(v.Side, cost, g.cat.ItemBatch(it.id)), 11, float64(w-6)), float64(x+6), float64(y), 11, colDim, 0)
+			y += 18
 		}
 		y += 6
 	}

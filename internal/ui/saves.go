@@ -190,8 +190,10 @@ func (g *Game) refreshContinue() {
 }
 
 // continueGame загружает новейшее сохранение в том режиме, в котором оно сделано.
-func (g *Game) continueGame() {
-	path := g.contSave
+func (g *Game) continueGame() { g.openSave(g.contSave) }
+
+// openSave открывает сохранение в том режиме, в котором оно сделано.
+func (g *Game) openSave(path string) {
 	g.menuErr = ""
 	meta, ok := readMeta(path)
 	if ok && meta.Side >= 0 && meta.Side < 2 {
