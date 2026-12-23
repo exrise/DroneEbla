@@ -712,6 +712,7 @@ func SideIndex(s string) int {
 type AIConfig struct {
 	ThinkMin float64           `json:"think_min"` // как часто ИИ принимает решения, игровые минуты
 	Sides    map[string]AISide `json:"sides"`     // по ключам сторон (ru, ua)
+	Levels   []AILevel         `json:"levels"`    // уровни сложности одиночной игры
 }
 
 // AIBuild — что ИИ достраивает.
@@ -723,6 +724,18 @@ type AIBuild struct {
 	Healthy bool `json:"healthy"`
 	// When — условие: "" всегда, "power_low" — энергии не хватает или есть блэкаут.
 	When string `json:"when"`
+}
+
+// AILevel — уровень сложности: насколько реже и проще действует ИИ. Бонусов к экономике нет ни на одном уровне.
+type AILevel struct {
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	Hint       string  `json:"hint"`
+	ThinkMult  float64 `json:"think_mult"`  // во сколько раз реже принимаются решения
+	StrikeMult float64 `json:"strike_mult"` // во сколько раз реже разведка и удары
+	Straight   bool    `json:"straight"`    // не обходить ПВО и закрытое небо
+	NoDecoys   bool    `json:"no_decoys"`
+	NoMassed   bool    `json:"no_massed"` // каждая пусковая бьёт сама по себе
 }
 
 // AISide — поведение ИИ за одну сторону.

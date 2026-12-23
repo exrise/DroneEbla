@@ -375,3 +375,21 @@ func TestStockCapDropsOrder(t *testing.T) {
 		t.Fatalf("запас %s упал, а заказ не вернулся", item)
 	}
 }
+
+// Уровень сложности меняет частоту решений и хитрость ударов, но не то, что ИИ получает.
+func TestDifficultyLevels(t *testing.T) {
+	cat, err := data.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hard, easy := NewLevel(cat, data.RU, ""), NewLevel(cat, data.RU, "easy")
+	if hard.thinkEvery() != cat.AI.ThinkMin || easy.thinkEvery() <= hard.thinkEvery() {
+		t.Fatalf("частота решений: %v и %v", hard.thinkEvery(), easy.thinkEvery())
+	}
+	if easy.cfg.StrikeEveryMin <= hard.cfg.StrikeEveryMin || easy.cfg.DecoyMunitions != nil || !easy.level.Straight {
+		t.Fatal("лёгкий уровень должен бить реже и проще")
+	}
+	if len(NewLevel(cat, data.RU, "hard").cfg.DecoyMunitions) != len(cat.AI.Sides["ru"].DecoyMunitions) {
+		t.Fatal("трудный уровень — прежний ИИ")
+	}
+}

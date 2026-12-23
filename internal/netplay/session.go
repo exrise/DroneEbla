@@ -355,7 +355,7 @@ func NewSolo(w *sim.World, human int) *Host {
 	w.Sandbox, w.Solo, w.Human, w.NetHost = true, true, human, false
 	w.StartPlacement()
 	startLog(w, "solo", map[string]any{"human": human})
-	h := &Host{w: w, side: human, sandbox: true, ai: ai.New(w.Catalog(), 1-human), stop: make(chan struct{})}
+	h := &Host{w: w, side: human, sandbox: true, ai: ai.NewLevel(w.Catalog(), 1-human, w.AILevel), stop: make(chan struct{})}
 	go h.loop()
 	return h
 }

@@ -1,5 +1,10 @@
 {
   "think_min": 3,
+  "levels": [
+    {"id": "easy", "name": "Лёгкий", "hint": "Думает вчетверо реже, бьёт реже, летит напрямик, без приманок и общих залпов.", "think_mult": 4, "strike_mult": 3, "straight": true, "no_decoys": true, "no_massed": true},
+    {"id": "normal", "name": "Обычный", "hint": "Думает вдвое реже, бьёт реже, приманок не пускает.", "think_mult": 2, "strike_mult": 1.5, "no_decoys": true},
+    {"id": "hard", "name": "Трудный", "hint": "Полная сила ИИ. Денег и заводов сверх правил не получает.", "think_mult": 1, "strike_mult": 1}
+  ],
   "sides": {
     "ru": {
       "smart": true,

@@ -139,6 +139,7 @@ type Game struct {
 
 	// меню
 	menuSide     int
+	menuLevel    string // выбранная сложность ИИ
 	portField    TextField
 	ipField      TextField
 	disc         *netplay.Discovery // поиск лобби на экране «Подключиться»
@@ -181,10 +182,11 @@ func New(cat *data.Catalog, m *world.MapData, dataDir, saveDir string) *Game {
 	netplay.EmergencyDir = saveDir
 	flat := os.Getenv("DRONEEBLA_FLAT") != "" // отладка: плоский стиль без шейдеров
 	g := &Game{
-		glass: !flat,
-		set:   DefaultSettings(),
-		dsf:   1,
-		cat:   cat, m: m, dataDir: dataDir, saveDir: saveDir,
+		glass:     !flat,
+		set:       DefaultSettings(),
+		dsf:       1,
+		menuLevel: "normal",
+		cat:       cat, m: m, dataDir: dataDir, saveDir: saveDir,
 		dataHash: netplay.DataHash(dataDir),
 		rend:     newMapRenderer(m),
 		scroll:   map[string]float64{},
@@ -398,7 +400,7 @@ func (g *Game) menuFrame(title string) (int, int) {
 	cx := u.W / 2
 	g.drawLogo(float64(cx), 34)
 	drawText(u.screen, "Война на истощение: экономика, дроны и ПВО", float64(cx), 104, 17, colDim, 1)
-	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 470, sceneLoad: 640, sceneLobby: 520, sceneSettings: 770}[g.scene]
+	ph := map[int]int{sceneMenu: 640, sceneHostSetup: 440, sceneConnect: 560, sceneSandbox: 400, sceneSolo: 560, sceneLoad: 640, sceneLobby: 520, sceneSettings: 770}[g.scene]
 	if ph == 0 || ph > u.H-150-24 {
 		ph = u.H - 150 - 24
 	}
@@ -685,6 +687,21 @@ func (g *Game) drawSoloSetup() {
 	ty := float64(y + 66)
 	ty = g.centerText("Противоположной стороной управляет компьютер.", cx, ty, menuW, 14, colText)
 	ty = g.centerText("ИИ играет по тем же правилам: видит только то, что видит его разведка, и отдаёт те же приказы. Его настройки — файл ai.json в папке data рядом с игрой.", cx, ty+4, menuW, 13, colDim)
+	levels := g.cat.AI.Levels
+	hint := ""
+	if len(levels) > 0 {
+		bw := (menuW - 40 - 8*(len(levels)-1)) / len(levels)
+		for i, l := range levels {
+			on := g.menuLevel == l.ID
+			if g.ui.ButtonState(cx-menuW/2+20+i*(bw+8), int(ty)+10, bw, 32, l.Name, on, true) {
+				g.menuLevel = l.ID
+			}
+			if on {
+				hint = l.Hint
+			}
+		}
+		ty = g.centerText(hint, cx, ty+52, menuW, 13, colDim)
+	}
 	by := int(ty) + 24
 	back, act := g.menuButtons(cx, by, "Начать")
 	if back {
@@ -692,6 +709,7 @@ func (g *Game) drawSoloSetup() {
 	}
 	if act {
 		w := sim.New(g.cat, g.m, true)
+		w.AILevel = g.menuLevel
 		g.startSolo(w, g.menuSide)
 	}
 }

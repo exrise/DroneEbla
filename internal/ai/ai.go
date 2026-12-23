@@ -39,6 +39,7 @@ type AI struct {
 	reconPause float64            // до этого времени разведчиков не посылаем (был сбит)
 
 	// Состояние «умного» поведения.
+	level       data.AILevel        // уровень сложности (пустой — полная сила)
 	peakMen     float64             // максимум людей на фронте за партию
 	peakAir     map[string]float64  // максимум самолётов каждого вида за партию
 	trend       [sim.NumDir]float64 // сглаженный прирост тайлов по направлениям
@@ -71,6 +72,30 @@ func New(cat *data.Catalog, side int) *AI {
 	return NewWithConfig(cat, side, cat.AI.Sides[data.SideKeys[side]], int64(7919+side))
 }
 
+// NewLevel создаёт ИИ уровня сложности level (пусто или неизвестный — полная сила).
+func NewLevel(cat *data.Catalog, side int, level string) *AI {
+	a := New(cat, side)
+	for _, l := range cat.AI.Levels {
+		if l.ID != level {
+			continue
+		}
+		a.level = l
+		if l.StrikeMult > 1 {
+			a.cfg.StrikeEveryMin *= l.StrikeMult
+			a.cfg.ReconEveryMin *= l.StrikeMult
+		}
+		if l.NoDecoys {
+			a.cfg.DecoyMunitions = nil
+		}
+	}
+	return a
+}
+
+// thinkEvery — как часто ИИ принимает решения, игровые минуты.
+func (a *AI) thinkEvery() float64 {
+	return a.cat.AI.ThinkMin * math.Max(1, a.level.ThinkMult)
+}
+
 // NewWithConfig создаёт ИИ с заданными настройками и зерном случайных чисел (для обучения и воспроизводимых партий).
 func NewWithConfig(cat *data.Catalog, side int, cfg data.AISide, seed int64) *AI {
 	return &AI{
@@ -92,7 +117,7 @@ func (a *AI) due(name string, now, every float64) bool {
 		return false
 	}
 	if every <= 0 {
-		every = a.cat.AI.ThinkMin
+		every = a.thinkEvery()
 	}
 	a.next[name] = now + every
 	return true
@@ -111,7 +136,7 @@ func (a *AI) Tick(w *sim.World) {
 	if now < a.next["think"] {
 		return
 	}
-	a.next["think"] = now + a.cat.AI.ThinkMin
+	a.next["think"] = now + a.thinkEvery()
 	v := w.BuildView(a.side, 0)
 	a.nowT = now
 	a.readEvents(v)

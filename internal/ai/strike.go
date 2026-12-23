@@ -157,7 +157,7 @@ func (a *AI) strikes(w *sim.World, v *sim.View) {
 	if len(tgts) > 12 {
 		tgts = tgts[:12]
 	}
-	if a.cfg.Smart {
+	if a.cfg.Smart && !a.level.NoMassed {
 		a.massStrike(w, v, srcs, tgts)
 		return
 	}
@@ -232,7 +232,7 @@ func (a *AI) plan(w *sim.World, s source, tgts []*target, stock map[string]float
 // Второе значение false — пуск невозможен ни одним путём.
 func (a *AI) waypoints(w *sim.World, m *data.MunitionType, sp sim.StrikePlan, s source) ([]sim.Pt, bool) {
 	var wps []sim.Pt
-	routed := a.cfg.Smart && (m.Kind == "drone" || m.Kind == "decoy" || (m.Kind == "cruise" && m.Class != "high"))
+	routed := a.cfg.Smart && !a.level.Straight && (m.Kind == "drone" || m.Kind == "decoy" || (m.Kind == "cruise" && m.Class != "high"))
 	if routed {
 		if r := a.route(s.x, s.y, sp.Target.X, sp.Target.Y); len(r) > 0 {
 			sp.Waypoints = r
