@@ -102,6 +102,7 @@ type View struct {
 	MobUsed     map[string]int
 	MobReady    map[string]float64
 	MobCalls    map[string][]float64
+	AirUsed     map[string]int
 	PropReady   float64
 	RegionPower map[int]float64
 	// Оценка энергии противника по разведданным (только известные объекты).
@@ -166,7 +167,7 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 		ResRate: sd.ResRate, ResFund: sd.ResFund, AgentFund: sd.AgentFund,
 		Effects: copyMap(sd.Effects), Deliveries: append([]Delivery{}, sd.Deliveries...),
 		ImportCount: copyInt(sd.ImportCount), AidDone: copyBool(sd.AidDone), AutoImport: copyBool(sd.AutoImport), KeepStock: copyBool(sd.KeepStock), LowInterceptor: w.lowThresholds(s),
-		MobUsed: copyInt(sd.MobUsed), MobReady: copyMap(sd.MobReady), MobCalls: copyCalls(sd.MobCalls), PropReady: sd.PropReady,
+		MobUsed: copyInt(sd.MobUsed), MobReady: copyMap(sd.MobReady), MobCalls: copyCalls(sd.MobCalls), AirUsed: copyInt(sd.AirUsed), PropReady: sd.PropReady,
 		RegionPower: map[int]float64{},
 	}
 	for k, x := range sd.RegionPower {

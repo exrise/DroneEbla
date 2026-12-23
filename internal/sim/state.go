@@ -287,6 +287,7 @@ type Side struct {
 	MobUsed        map[string]int
 	MobReady       map[string]float64
 	MobCalls       map[string][]float64 // когда объявляли дорожающий набор: от этого зависит цена
+	AirUsed        map[string]int       // сколько самолётов заказано по предложениям с пределом
 	PropReady      float64              // время, с которого доступна следующая кампания
 	MoraleHist     map[string][]float64 // время недавних успехов по видам (убывающая отдача)
 	CitySeen       map[int]int          // сколько раз сторона брала город

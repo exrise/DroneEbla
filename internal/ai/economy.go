@@ -193,6 +193,7 @@ func (a *AI) economy(w *sim.World, v *sim.View) {
 		}
 	}
 
+	a.aircraft(w, v, money)
 	if c.Smart {
 		a.fleet(w, v, money)
 	}
@@ -223,6 +224,39 @@ func (a *AI) needItem(v *sim.View, im data.ImportOffer, below float64, pending i
 	return own+incoming < below/75 // для штучных предметов порог в десятки раз меньше
 }
 
+// aircraft восполняет потери авиации: заказывает самолёт, когда машин стало меньше, чем бывало, а денег хватает с запасом.
+func (a *AI) aircraft(w *sim.World, v *sim.View, money float64) {
+	offers := a.cat.Sides[a.side].AircraftOrders
+	if len(offers) == 0 || !a.due("aircraft", v.Time, 180) {
+		return
+	}
+	have := map[string]float64{}
+	for _, b := range v.Buildings {
+		for k, n := range b.Aircraft {
+			have[k] += n
+		}
+	}
+	for k, n := range have {
+		a.peakAir[k] = math.Max(a.peakAir[k], n)
+	}
+	for _, d := range v.Deliveries {
+		if k, ok := data.AircraftKind(d.Item); ok {
+			have[k] += d.Amount
+		}
+	}
+	reserve := a.cfg.ImportReserve * a.moneyScale(v)
+	for _, o := range offers {
+		price := data.ToRes(o.Cost)[data.ResMoney]
+		if have[o.Kind] > a.peakAir[o.Kind]-1 || money < 2*price+reserve {
+			continue
+		}
+		if a.cmd(w, sim.Command{Kind: sim.CmdAircraft, Item: o.ID}) == "" {
+			have[o.Kind]++
+			money -= price
+		}
+	}
+}
+
 // mobilizeSmart: дешёвые меры без потерь морали (контрактники, наёмники) используются, пока есть деньги и
 // фронт слабее своего максимума; тяжёлые — только при сильной нехватке людей.
 func (a *AI) mobilizeSmart(w *sim.World, v *sim.View, men, money float64) {
@@ -241,14 +275,19 @@ func (a *AI) mobilizeSmart(w *sim.World, v *sim.View, men, money float64) {
 			continue
 		}
 		cheap := mb.Morale >= 0 && mb.Labor <= 0.001
+		price := sim.MobPrice(mb, v.MobCalls[mb.ID], v.Time)
+		// Подорожавший вдвое набор берём, только когда людей на фронте совсем мало.
+		if price > 2*mb.Money && men >= a.peakMen*0.6 {
+			continue
+		}
 		switch {
 		case cheap:
 			// Бедность не повод оставлять фронт без людей: если людей мало, хватает самой цены меры.
 			if men < a.peakMen*frac {
-				if money < mb.Money {
+				if money < price {
 					continue
 				}
-			} else if money-mb.Money < c.ImportReserve*ms || (mb.Money > 0 && money < c.ContractMoney*ms) {
+			} else if money-price < c.ImportReserve*ms || (price > 0 && money < c.ContractMoney*ms) {
 				continue
 			}
 		default:

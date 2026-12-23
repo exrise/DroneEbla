@@ -13,6 +13,9 @@ func (a *AI) defense(w *sim.World, v *sim.View) {
 		a.coverKeyObjects(w, v)
 	}
 	a.repairOrder(w, v)
+	if a.due("pullback", v.Time, 60) {
+		a.pullBack(w, v)
+	}
 	if a.cfg.FireNoDrones && a.due("fire", v.Time, 60) {
 		a.fireDiscipline(w, v)
 	}
@@ -117,6 +120,10 @@ func (a *AI) coverKeyObjects(w *sim.World, v *sim.View) {
 			if used[i] || u.State != sim.UnitDeployed || v.Time-a.lastMove[u.ID] < a.cfg.AdMoveCooldown {
 				continue
 			}
+			// Побитый комплекс к фронту не посылаем: пусть чинится.
+			if a.damaged(u) && a.nearFront(w, b.X, b.Y) {
+				continue
+			}
 			d := dist(u.X, u.Y, b.X, b.Y)
 			// Юнит, который ничего не прикрывает (только что выпущен на заводе далеко от нужных объектов),
 			// едет на любое расстояние; занятые — не дальше ad_move_max_km.
@@ -190,5 +197,53 @@ func (a *AI) repairOrder(w *sim.World, v *sim.View) {
 			a.cmd(w, sim.Command{Kind: sim.CmdRepair, ID: b.ID, Int: 1})
 			delete(a.repairOff, b.ID)
 		}
+	}
+}
+
+// damaged — юнит потерял половину прочности или больше.
+func (a *AI) damaged(u sim.Unit) bool {
+	ut := a.cat.UnitByID[u.Type]
+	return ut != nil && u.HP < ut.HP*0.5
+}
+
+// nearFront — точка так близко к фронту, что развёрнутая техника там не чинится.
+func (a *AI) nearFront(w *sim.World, x, y float64) bool {
+	m := w.Map()
+	for _, i := range w.FrontTiles(a.side) {
+		fx, fy := m.TileCenter(i%m.W, i/m.W)
+		if dist(fx, fy, x, y) <= a.cat.Rules.UnitRepairKm {
+			return true
+		}
+	}
+	return false
+}
+
+// pullBack отводит побитую технику от фронта на ближайший свой объект в тылу, где она восстановится.
+func (a *AI) pullBack(w *sim.World, v *sim.View) {
+	var rear []sim.Building
+	rearDone := false
+	for _, u := range v.Units {
+		if u.State != sim.UnitDeployed || !a.damaged(u) || !a.nearFront(w, u.X, u.Y) {
+			continue
+		}
+		if !rearDone {
+			rearDone = true
+			for _, b := range v.Buildings {
+				if b.Built >= 1 && b.Type != "bridge" && !a.nearFront(w, b.X, b.Y) {
+					rear = append(rear, b)
+				}
+			}
+		}
+		best, bestD := -1, math.Inf(1)
+		for i, b := range rear {
+			if d := dist(u.X, u.Y, b.X, b.Y); d < bestD {
+				best, bestD = i, d
+			}
+		}
+		if best < 0 {
+			continue
+		}
+		a.lastMove[u.ID] = v.Time
+		a.cmd(w, sim.Command{Kind: sim.CmdMove, ID: u.ID, X: rear[best].X, Y: rear[best].Y})
 	}
 }

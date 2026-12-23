@@ -527,6 +527,13 @@ func (w *World) deliver(s int, item string, amount float64, via string) {
 		sd.Stocks[item] += amount
 		return
 	}
+	if _, ok := data.AircraftKind(item); ok {
+		d := Delivery{Name: w.cat.ItemName(item), Item: item, Amount: amount, At: w.Time}
+		if !w.aircraftArrives(s, &d) {
+			sd.Deliveries = append(sd.Deliveries, d)
+		}
+		return
+	}
 	if ut, ok := w.cat.UnitByID[item]; ok {
 		for n := 0; n < int(amount+0.5); n++ {
 			x, y := w.spawnUnit(s, ut, via)
@@ -868,6 +875,13 @@ func (w *World) deliveries(s int) {
 	keep := sd.Deliveries[:0]
 	for _, d := range sd.Deliveries {
 		if w.Time >= d.At {
+			// Самолёты прилетают сами: пункты въезда и железная дорога им не нужны.
+			if _, ok := data.AircraftKind(d.Item); ok {
+				if !w.aircraftArrives(s, &d) {
+					keep = append(keep, d)
+				}
+				continue
+			}
 			// Пункты въезда без энергии и ж/д узлов не принимают грузы: поставка ждёт, пока логистика не восстановится.
 			if k := w.importLogistics(s); k < importBlockK {
 				d.At = w.Time + 60

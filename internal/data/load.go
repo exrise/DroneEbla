@@ -267,6 +267,9 @@ func (c *Catalog) ItemName(id string) string {
 			return ResNames[i]
 		}
 	}
+	if k, ok := AircraftKind(id); ok {
+		return AircraftKindNames[k]
+	}
 	return id
 }
 
@@ -320,7 +323,8 @@ func (c *Catalog) known(id string) bool {
 			return true
 		}
 	}
-	return false
+	_, ok := AircraftKind(id)
+	return ok
 }
 
 // uniqueIDs — id боеприпасов, юнитов, техники фронта и зданий не пересекаются: ItemCost и ItemName ищут по одному
@@ -432,6 +436,11 @@ func (c *Catalog) validate() error {
 		for _, im := range sd.Imports {
 			if !c.known(im.Item) {
 				return fmt.Errorf("%s: импорт %s: неизвестный предмет %s", SideKeys[s], im.ID, im.Item)
+			}
+		}
+		for _, o := range sd.AircraftOrders {
+			if AircraftKindNames[o.Kind] == "" || o.Days <= 0 {
+				return fmt.Errorf("%s: самолёты %s: нужны вид (tactical, fighter, strategic) и срок", SideKeys[s], o.ID)
 			}
 		}
 		for _, a := range sd.Aid {

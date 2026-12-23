@@ -398,6 +398,7 @@ func (g *Game) tabOrders(x, y, w int) int {
 		u.Tooltip(x, y-20, w-90, 30, fmt.Sprintf("%s\nСтоимость: %s, мощность %.1f очков", name, resText(g.view.Side, cost), pts))
 		y += 16
 	}
+	y = g.aircraftOrders(x, y+6, w)
 	y += 8
 	y = g.header("Добавить в госзаказ", x, y)
 	type item struct{ id, cat string }
@@ -446,6 +447,48 @@ func (g *Game) tabOrders(x, y, w int) int {
 		y += 6
 	}
 	return y
+}
+
+// aircraftOrders — заказ и ремонт самолётов: плата сразу, машина прилетает на свой аэродром через несколько суток.
+func (g *Game) aircraftOrders(x, y, w int) int {
+	v := g.view
+	offers := g.cat.Sides[v.Side].AircraftOrders
+	if len(offers) == 0 {
+		return y
+	}
+	y = g.header("Самолёты", x, y)
+	for _, o := range offers {
+		cost := data.ToRes(o.Cost)
+		room := sim.AircraftRoom(g.cat, v.Buildings, v.Deliveries, v.Side, o.Kind)
+		reason := sim.AircraftReason(o, v.Side, v.Res, v.AirUsed[o.LimitKey()], room)
+		lbl := fmt.Sprintf("%s — %s, %.0f сут", o.Name, g.money(cost[data.ResMoney]), o.Days)
+		if g.ui.ButtonState(x, y, w, 26, lbl, false, reason == "") {
+			g.send(sim.Command{Kind: sim.CmdAircraft, Item: o.ID})
+		}
+		tip := fmt.Sprintf("%s: один самолёт за раз. Стоимость: %s. Прилетит на свой аэродром через %.0f суток.", o.Name, resText(v.Side, cost), o.Days)
+		if o.Limit > 0 {
+			tip += fmt.Sprintf(" Осталось заказов: %d из %d.", max(0, o.Limit-v.AirUsed[o.LimitKey()]), o.Limit)
+		}
+		if reason != "" {
+			tip += "\n" + reason
+		}
+		g.ui.Tooltip(x, y, w, 26, tip)
+		y += 30
+	}
+	for _, d := range v.Deliveries {
+		if _, ok := data.AircraftKind(d.Item); ok {
+			y = g.kv(fitText(d.Name, 13, float64(w-150)), arrivalText(d, v.Time), x, y, w, colDim)
+		}
+	}
+	return y
+}
+
+// arrivalText — когда придёт поставка.
+func arrivalText(d sim.Delivery, now float64) string {
+	if _, ok := data.AircraftKind(d.Item); ok && d.Held {
+		return "нет места на аэродроме"
+	}
+	return fmtMin(math.Max(0, d.At-now))
 }
 
 func (g *Game) itemDesc(id string) string {
@@ -930,7 +973,7 @@ func (g *Game) tabImport(x, y, w int) int {
 		y = g.label("Нет ожидаемых поставок", x, y, colDim)
 	}
 	for _, d := range v.Deliveries {
-		y = g.kv(fitText(d.Name, 13, float64(w-80)), fmtMin(d.At-v.Time), x, y, w, colText)
+		y = g.kv(fitText(d.Name, 13, float64(w-80)), arrivalText(d, v.Time), x, y, w, colText)
 	}
 	if len(g.cat.Sides[v.Side].Aid) > 0 {
 		y += 6

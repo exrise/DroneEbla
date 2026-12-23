@@ -5,6 +5,8 @@
 // без пересборки.
 package data
 
+import "strings"
+
 import (
 	"fmt"
 	"math"
@@ -401,6 +403,40 @@ var SanctionKeys = map[string]string{
 	"import_cost": "цены импорта",
 }
 
+// AircraftOrder — заказ одного самолёта: постройка или возврат в строй. Приходит на свой аэродром через Days суток.
+type AircraftOrder struct {
+	ID    string             `json:"id"`
+	Name  string             `json:"name"`
+	Kind  string             `json:"kind"` // tactical, fighter, strategic
+	Cost  map[string]float64 `json:"cost"`
+	Days  float64            `json:"days"`
+	Limit int                `json:"limit"` // сколько раз за партию (0 — без предела)
+	Group string             `json:"group"` // общий счётчик предела для нескольких предложений (пусто — свой)
+}
+
+// LimitKey — под каким ключом считается предел заказов.
+func (o AircraftOrder) LimitKey() string {
+	if o.Group != "" {
+		return o.Group
+	}
+	return o.ID
+}
+
+// AircraftKindNames — виды самолётов: в помощи и поставках предмет называется "ac:<вид>".
+var AircraftKindNames = map[string]string{
+	"tactical":  "Тактические самолёты",
+	"fighter":   "Истребители",
+	"strategic": "Дальние бомбардировщики",
+}
+
+// AircraftKind — вид самолёта предмета "ac:<вид>".
+func AircraftKind(item string) (string, bool) {
+	if k, ok := strings.CutPrefix(item, "ac:"); ok && AircraftKindNames[k] != "" {
+		return k, true
+	}
+	return "", false
+}
+
 // Mobilization — вариант пополнения людьми.
 type Mobilization struct {
 	ID        string  `json:"id"`
@@ -466,6 +502,7 @@ type SideDef struct {
 	ReserveBuildings map[string]int     `json:"reserve_buildings"` // здания (площадки), выдаваемые в резерв для расстановки
 	Unlocked         []string           `json:"unlocked"`          // доступно для производства с начала
 	Imports          []ImportOffer      `json:"imports"`
+	AircraftOrders   []AircraftOrder    `json:"aircraft_orders"` // самолёты, которые можно заказать или вернуть в строй
 	Aid              []AidPackage       `json:"aid"`
 	Sanctions        []SanctionPackage  `json:"sanctions"` // санкции против этой стороны
 	Airspace         []AirspacePackage  `json:"airspace"`  // открытие неба соседних стран для ударов этой стороны

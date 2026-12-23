@@ -386,3 +386,76 @@ func TestMaskedHitLessOften(t *testing.T) {
 		t.Fatalf("попаданий %d против %d", masked, open)
 	}
 }
+
+func planes(w *World, side int, kind string) (n float64) {
+	for _, b := range w.buildingsByID() {
+		if b.Side == side {
+			n += b.Aircraft[kind]
+		}
+	}
+	return
+}
+
+// Заказанный самолёт оплачивается сразу и прилетает через свой срок; ремонт дальней авиации ограничен.
+func TestAircraftOrders(t *testing.T) {
+	w := newWarWorld(t)
+	sd := w.Sides[data.RU]
+	sd.Res[data.ResMoney], sd.Res[data.ResSteel], sd.Res[data.ResElectronics] = 1000, 500, 500
+	before := planes(w, data.RU, "tactical")
+	if e := w.Apply(Command{Side: data.RU, Kind: CmdAircraft, Item: "ru_su34"}); e != "" {
+		t.Fatal(e)
+	}
+	if sd.Res[data.ResMoney] != 960 || sd.Res[data.ResSteel] != 480 || sd.Res[data.ResElectronics] != 480 {
+		t.Fatalf("списано не то: %v", sd.Res)
+	}
+	w.deliveries(data.RU)
+	if planes(w, data.RU, "tactical") != before {
+		t.Fatal("самолёт прилетел раньше срока")
+	}
+	w.Time += 5 * 24 * 60
+	w.deliveries(data.RU)
+	if got := planes(w, data.RU, "tactical"); got != before+1 {
+		t.Fatalf("самолётов %v, ожидалось %v", got, before+1)
+	}
+
+	for i := 0; i < 5; i++ {
+		if e := w.Apply(Command{Side: data.RU, Kind: CmdAircraft, Item: "ru_strat_repair"}); e != "" {
+			t.Fatal(e)
+		}
+	}
+	if e := w.Apply(Command{Side: data.RU, Kind: CmdAircraft, Item: "ru_strat_repair"}); e == "" {
+		t.Fatal("шестой ремонт дальней авиации не должен проходить")
+	}
+}
+
+// Без свободного места на своих аэродромах самолёт не заказать, а пришедшая помощь ждёт.
+func TestAircraftNeedRoom(t *testing.T) {
+	w := newWarWorld(t)
+	for _, b := range w.buildingsByID() {
+		if b.Side == data.UA && b.Aircraft != nil {
+			b.Aircraft["fighter"] = w.aircraftMax(b, "fighter")
+		}
+	}
+	sd := w.Sides[data.UA]
+	sd.Res[data.ResMoney], sd.Res[data.ResSteel], sd.Res[data.ResElectronics] = 1000, 500, 500
+	if e := w.Apply(Command{Side: data.UA, Kind: CmdAircraft, Item: "ua_mig29"}); e == "" {
+		t.Fatal("заказ без места на аэродроме прошёл")
+	}
+	before := planes(w, data.UA, "fighter")
+	w.deliver(data.UA, "ac:fighter", 6, "entry")
+	if planes(w, data.UA, "fighter") != before || len(sd.Deliveries) != 1 {
+		t.Fatalf("самолёты должны ждать места: %+v", sd.Deliveries)
+	}
+	for _, b := range w.buildingsByID() {
+		if b.Side == data.UA && b.Type == "airfield" {
+			before -= b.Aircraft["fighter"]
+			b.Aircraft["fighter"] = 0
+			break
+		}
+	}
+	w.Time += 60
+	w.deliveries(data.UA)
+	if got := planes(w, data.UA, "fighter"); got != before+6 || len(sd.Deliveries) != 0 {
+		t.Fatalf("самолёты не сели: %v, в пути %+v", got, sd.Deliveries)
+	}
+}

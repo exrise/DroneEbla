@@ -34,6 +34,7 @@ const (
 	CmdBuild           = "build"
 	CmdRepair          = "repair"
 	CmdRepairFirst     = "repair_first"
+	CmdAircraft        = "aircraft" // заказать самолёт (Item — id предложения)
 	CmdMask            = "mask"
 	CmdFort            = "fort"
 	CmdFortClear       = "fort_clear"
@@ -286,6 +287,8 @@ func (w *World) apply(c Command) string {
 		return w.sell(s, c.Item, c.Count)
 	case CmdAutoImport:
 		return w.setAutoImport(s, c.Item, c.Int != 0)
+	case CmdAircraft:
+		return w.orderAircraft(s, c.Item)
 	case CmdMobilize:
 		return w.mobilize(s, c.Item)
 	case CmdAlloc:

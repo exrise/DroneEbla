@@ -40,6 +40,7 @@ type AI struct {
 
 	// Состояние «умного» поведения.
 	peakMen     float64             // максимум людей на фронте за партию
+	peakAir     map[string]float64  // максимум самолётов каждого вида за партию
 	trend       [sim.NumDir]float64 // сглаженный прирост тайлов по направлениям
 	postureAt   [sim.NumDir]float64 // когда направление в последний раз меняло позицию
 	noOffense   [sim.NumDir]float64 // до этого времени наступать на направлении нельзя (откатились)
@@ -76,6 +77,7 @@ func NewWithConfig(cat *data.Catalog, side int, cfg data.AISide, seed int64) *AI
 		side: side, cfg: cfg, base: cfg, cat: cat,
 		rng:        rand.New(rand.NewSource(seed)),
 		brokeSince: -1,
+		peakAir:    map[string]float64{},
 		next:       map[string]float64{}, ordersDone: map[string]bool{},
 		holdSince: map[uint32]float64{}, lastLaunch: map[string]float64{}, mReach: map[string]*reachStat{}, zeroHits: map[uint32]int{}, lastHit: map[uint32]float64{}, lastMove: map[uint32]float64{}, lastRecon: map[uint32]float64{}, repairOff: map[uint32]bool{},
 	}
