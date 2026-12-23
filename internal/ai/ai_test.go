@@ -271,7 +271,7 @@ func TestHopelessStrikes(t *testing.T) {
 	}
 	a.nowT = 100
 	for i := 0; i < 5; i++ {
-		a.noteReach("Итог удара (UJ-22 Airborne): долетело 0 из 8. Оценка", 0, 8, 100)
+		a.noteReach("uj22", 0, 8, 100)
 	}
 	if !a.hopeless("uj22") {
 		t.Fatal("0 из 40 — безнадёжно")

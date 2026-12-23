@@ -205,6 +205,19 @@ func (w *World) missionLost(b *Building, hpBefore float64) {
 	}
 }
 
+// missionCaptured вызывается до передачи здания противнику: захват охраняемого объекта проваливает задание «защитить».
+func (w *World) missionCaptured(b *Building) {
+	sd := w.Sides[b.Side]
+	for _, a := range w.cat.Sides[b.Side].Aid {
+		m := a.Mission
+		if m == nil || m.Kind != "protect" || sd.AidDone[a.ID] || sd.MissionFail[a.ID] || b.Type != m.Target {
+			continue
+		}
+		sd.MissionFail[a.ID] = true
+		w.Log(b.Side, 2, "Задание провалено: "+missionTitle(a)+" ("+b.Name+" захвачен)")
+	}
+}
+
 // missionDowned вызывается, когда сторона by сбила боеприпас m.
 func (w *World) missionDowned(by int, m *data.MunitionType) {
 	if m.Kind == "decoy" || m.Kind == "recon" {

@@ -237,7 +237,7 @@ func (w *World) Strike(s int, p StrikePlan) string {
 		pr := &Projectile{
 			ID: w.newID(), Munition: p.Munition, Side: s, X: x, Y: y,
 			Path: append([]Pt{}, pts...), Home: Pt{x, y},
-			Delay: p.Delay + float64(k)*gap, Source: p.Source, Group: group,
+			Delay: p.Delay + float64(k)*gap, Held: p.Delay, Source: p.Source, Group: group,
 		}
 		w.Projs[pr.ID] = pr
 		w.projSorted = nil
@@ -284,6 +284,10 @@ func (w *World) projectiles(dtMin float64) {
 			if p.Delay > 0 {
 				continue
 			}
+			if why := w.launchLost(p); why != "" {
+				w.cancelLaunch(p, why)
+				continue
+			}
 		}
 		m := w.cat.MunitionByID[p.Munition]
 		move := m.SpeedKmh / 60 * dtMin
@@ -321,6 +325,54 @@ func (w *World) projectiles(dtMin float64) {
 		w.impact(p, m)
 		w.groupDone(p.Group, true)
 		w.delProj(id)
+	}
+}
+
+// launchLost — почему ещё не стартовавший боеприпас не может быть запущен ("" — может). Уничтоженная или захваченная
+// пусковая не стреляет никогда; снявшаяся с места срывает только пуск, отложенный приказом: залп, начатый сразу,
+// уходит весь.
+func (w *World) launchLost(p *Projectile) string {
+	if u, ok := w.Units[p.Source]; ok && u.Side == p.Side {
+		if p.Held > 0 && (u.State != UnitDeployed || dist(u.X, u.Y, p.Home.X, p.Home.Y) > 0.5) {
+			return "пусковая снялась с позиции"
+		}
+		return ""
+	}
+	if b, ok := w.Buildings[p.Source]; ok && b.Side == p.Side {
+		if !b.Operational() {
+			return "площадка выведена из строя"
+		}
+		if w.cat.MunitionByID[p.Munition].Platform == "tactical" && b.Aircraft["tactical"] < 1 {
+			return "на аэродроме не осталось авиации"
+		}
+		return ""
+	}
+	return "пусковая потеряна"
+}
+
+// cancelLaunch снимает боеприпас с пуска и возвращает его на склад.
+func (w *World) cancelLaunch(p *Projectile, why string) {
+	m := w.cat.MunitionByID[p.Munition]
+	sd := w.Sides[p.Side]
+	sd.Stocks[p.Munition]++
+	g := w.Groups[p.Group]
+	if g != nil {
+		g.Total--
+		sd.Stats.Launched--
+	}
+	if g == nil || !g.Canceled {
+		if g != nil {
+			g.Canceled = true
+		}
+		w.LogAt(p.Side, 2, fmt.Sprintf("Пуск сорван (%s): %s. Боеприпасы вернулись на склад.", m.Name, why), p.X, p.Y)
+	}
+	// Пусковая, которая так и не выстрелила, не перезаряжается и не засвечивается.
+	if u, ok := w.Units[p.Source]; ok && g != nil && g.Total == 0 {
+		u.Reload, u.FlashTill = 0, 0
+	}
+	w.delProj(p.ID)
+	if g != nil && g.Arrived+g.Downed >= g.Total {
+		w.groupFinish(p.Group, g)
 	}
 }
 
@@ -435,7 +487,15 @@ func (w *World) groupDone(id uint32, arrived bool) {
 	if g.Arrived+g.Downed < g.Total {
 		return
 	}
+	w.groupFinish(id, g)
+}
+
+// groupFinish закрывает удар, когда судьба всех выпущенных боеприпасов известна.
+func (w *World) groupFinish(id uint32, g *StrikeGroup) {
 	delete(w.Groups, id)
+	if g.Total == 0 {
+		return // ни один не стартовал
+	}
 	if r := w.cat.Rules; g.Arrived == 0 && g.Total >= r.MoraleRepelMin {
 		// Полностью отбитый массированный удар поднимает мораль обороны.
 		w.addMorale(1-g.Side, w.moraleGain(1-g.Side, "repel", r.MoraleRepel))
@@ -448,4 +508,5 @@ func (w *World) groupDone(id uint32, arrived bool) {
 		lvl = 2
 	}
 	w.LogAt(g.Side, lvl, fmt.Sprintf("Итог удара (%s): долетело %d из %d. Оценка ущерба — по данным разведки.", name, g.Arrived, g.Total), g.X, g.Y)
+	w.tagEvent(g.Side, EventStrikeResult, g.Munition, g.Arrived, g.Total)
 }

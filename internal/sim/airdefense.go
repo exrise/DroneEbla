@@ -242,7 +242,7 @@ func (w *World) fighterIntercepts(tracks [2][]*Projectile) {
 			sd.Stats.Interceptors++
 			b.Busy++
 			p.Engaged++
-			pk := ic.PkLow
+			pk := ic.PkLow * (1 - w.cat.MunitionByID[p.Munition].Evasion)
 			sh := w.newShot(b.Side, ShotFighter, b.X, b.Y, b.ID, false, p, ic.EngageSec/60)
 			w.Engs = append(w.Engs, Engagement{Bld: b.ID, Proj: p.ID, T: ic.EngageSec / 60, Pk: clamp(pk, 0, 0.98), Side: b.Side, Shot: sh})
 		}
@@ -272,6 +272,7 @@ func (w *World) downed(by int, p *Projectile, name string) {
 	m := w.cat.MunitionByID[p.Munition]
 	if m.Kind == "recon" {
 		w.LogAt(p.Side, 1, fmt.Sprintf("Потерян разведчик: %s", name), p.X, p.Y)
+		w.tagEvent(p.Side, EventReconLost, p.Munition, 0, 0)
 	}
 	if p.Side != by {
 		w.missionDowned(by, m)

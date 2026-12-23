@@ -175,7 +175,8 @@ type BuildingType struct {
 	Transfer     float64            `json:"transfer"`      // пропускная способность перетока энергии, МВт
 	Launch       []string           `json:"launch"`        // платформы пуска: dronesite, strategic, naval, tactical
 	LaunchRate   float64            `json:"launch_rate"`
-	Aircraft     map[string]int     `json:"aircraft"` // tactical / strategic / fighter
+	Aircraft     map[string]int     `json:"aircraft"`     // tactical / strategic / fighter
+	AircraftMax  map[string]int     `json:"aircraft_max"` // вместимость площадки по родам авиации
 	Intercept    *InterceptDef      `json:"intercept"`
 	Untargetable bool               `json:"untargetable"`
 	Buildable    []string           `json:"buildable"` // стороны, которым доступно строительство
@@ -278,6 +279,7 @@ type FrontType struct {
 	CapPoints float64            `json:"cap_points"`
 	Batch     float64            `json:"batch"` // единиц за один заказ
 	Power     float64            `json:"power"` // вес единицы на фронте (для FPV: версия дрона); 0 — обычный
+	Desc      string             `json:"desc"`
 }
 
 // Tech — узел дерева технологий.
@@ -590,20 +592,21 @@ type Rules struct {
 	SocialCityKm        float64            `json:"social_city_km"`         // соцсети: радиус от города
 	SocialDelayMin      float64            `json:"social_delay_min"`       // соцсети: задержка подтверждения, мин
 	SocialDelayMax      float64            `json:"social_delay_max"`
-	IntelPoints         float64            `json:"intel_points"`       // очки ветки «Разведка» за новую метку
-	ForcesPoints        float64            `json:"forces_points"`      // очки ветки «Войска» за захват тайла
-	ShotLingerMin       float64            `json:"shot_linger_min"`    // сколько игровых минут показывать завершённый перехват
-	ShotsMax            int                `json:"shots_max"`          // предел одновременно хранимых выстрелов ПВО
-	AircraftLoss        float64            `json:"aircraft_loss"`      // вероятность потерять истребитель за перехват
-	MoraleGainRef       float64            `json:"morale_gain_ref"`    // при этой морали успехи дают полный прирост; выше — меньше
-	MoraleGainFloor     float64            `json:"morale_gain_floor"`  // минимальная доля прироста
-	MoraleFatigue       float64            `json:"morale_fatigue"`     // спад прироста за каждый недавний успех того же вида
-	MoraleFatigueH      float64            `json:"morale_fatigue_h"`   // за сколько игровых часов считаются недавние успехи
-	MoraleCityRepeat    float64            `json:"morale_city_repeat"` // доля награды за повторный захват города
-	RepairPerType       int                `json:"repair_per_type"`    // зданий одного типа, которые чинятся одновременно
-	RepairRuinMult      float64            `json:"repair_ruin_mult"`   // скорость ремонта почти разрушенного здания
-	DamageFloor         float64            `json:"damage_floor"`       // ниже этой доли HP здание не производит
-	DamageCurve         float64            `json:"damage_curve"`       // выпуск = ((hp−порог)/(1−порог))^кривая
+	IntelPoints         float64            `json:"intel_points"`          // очки ветки «Разведка» за новую метку
+	ForcesPoints        float64            `json:"forces_points"`         // очки ветки «Войска» за захват тайла
+	ShotLingerMin       float64            `json:"shot_linger_min"`       // сколько игровых минут показывать завершённый перехват
+	ShotsMax            int                `json:"shots_max"`             // предел одновременно хранимых выстрелов ПВО
+	AircraftLoss        float64            `json:"aircraft_loss"`         // вероятность потерять истребитель за перехват
+	CaptureAircraftLoss float64            `json:"capture_aircraft_loss"` // доля самолётов, теряемая при эвакуации захваченного аэродрома
+	MoraleGainRef       float64            `json:"morale_gain_ref"`       // при этой морали успехи дают полный прирост; выше — меньше
+	MoraleGainFloor     float64            `json:"morale_gain_floor"`     // минимальная доля прироста
+	MoraleFatigue       float64            `json:"morale_fatigue"`        // спад прироста за каждый недавний успех того же вида
+	MoraleFatigueH      float64            `json:"morale_fatigue_h"`      // за сколько игровых часов считаются недавние успехи
+	MoraleCityRepeat    float64            `json:"morale_city_repeat"`    // доля награды за повторный захват города
+	RepairPerType       int                `json:"repair_per_type"`       // зданий одного типа, которые чинятся одновременно
+	RepairRuinMult      float64            `json:"repair_ruin_mult"`      // скорость ремонта почти разрушенного здания
+	DamageFloor         float64            `json:"damage_floor"`          // ниже этой доли HP здание не производит
+	DamageCurve         float64            `json:"damage_curve"`          // выпуск = ((hp−порог)/(1−порог))^кривая
 	MaskCost            map[string]float64 `json:"mask_cost"`
 	ResearchBase        float64            `json:"research_base"`
 	ResearchFundCost    float64            `json:"research_fund_cost"`

@@ -326,6 +326,8 @@ func (w *World) captureTile(i, s int) {
 	half := w.m.TileKm / 2
 	for _, b := range w.buildingsByID() {
 		if math.Abs(b.X-cx) <= half && math.Abs(b.Y-cy) <= half && b.Side != s {
+			w.missionCaptured(b)
+			w.evacuateAircraft(b)
 			b.HP *= 1 - r.CaptureDamage
 			b.Side = s
 			b.Masked = false

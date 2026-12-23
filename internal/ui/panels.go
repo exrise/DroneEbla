@@ -234,7 +234,7 @@ func (g *Game) tabFront(x, y, w int) int {
 		cost := sim.PropagandaCost(r, v.Morale)
 		gain := sim.PropagandaGain(r, v.Morale)
 		wait := v.PropReady - v.Time
-		lbl := fmt.Sprintf("Информационная кампания: +%.1f за %.0f", gain, cost)
+		lbl := fmt.Sprintf("Информационная кампания: +%.1f за %s", gain, g.money(cost))
 		ok := wait <= 0 && v.Res[data.ResMoney] >= cost
 		if wait > 0 {
 			lbl = "Кампания доступна через " + fmtMin(wait)
@@ -258,7 +258,7 @@ func (g *Game) tabFront(x, y, w int) int {
 			tip = fmt.Sprintf("+%.0f тыс. наёмников на фронт (распределяются по направлениям). Мобилизационный резерв, мораль и выпуск заводов не затрагиваются; платите деньгами. Можно нанять до %d раз.", mb.Men, mb.Limit)
 		}
 		if mb.Money > 0 {
-			tip += fmt.Sprintf(" Стоимость %.0f.", mb.Money)
+			tip += " Стоимость " + g.money(mb.Money) + "."
 		}
 		if reason != "" {
 			tip += "\n" + reason
@@ -287,9 +287,7 @@ func (g *Game) dirAt(x, y float64) int {
 }
 
 func (g *Game) alloc(d int, delta float64) {
-	a := g.view.Alloc
-	a[d] = math.Max(0, a[d]+delta)
-	g.send(sim.Command{Kind: sim.CmdAlloc, Vals: a[:]})
+	g.send(sim.Command{Kind: sim.CmdAlloc, Count: d + 1, Vals: []float64{delta}})
 }
 
 func (g *Game) mobReady(mb data.Mobilization) string {
@@ -346,7 +344,7 @@ func (g *Game) tabOrders(x, y, w int) int {
 	if len(v.Orders) == 0 {
 		y = g.label("Пусто — добавьте позиции ниже", x, y, colDim)
 	}
-	for i, o := range v.Orders {
+	for _, o := range v.Orders {
 		cost, _, pts, _ := g.cat.ItemCost(o.Item)
 		name := g.cat.ItemName(o.Item)
 		rem := "∞"
@@ -356,13 +354,13 @@ func (g *Game) tabOrders(x, y, w int) int {
 		drawText(u.screen, fitText(name, 14, float64(w-110)), float64(x), float64(y), 14, colText, 0)
 		drawText(u.screen, rem, float64(x+w-92), float64(y), 14, colAccent, 2)
 		if u.Button(x+w-86, y-2, 26, 20, "▲") {
-			g.send(sim.Command{Kind: sim.CmdOrderMove, Int: i, Count: -1})
+			g.send(sim.Command{Kind: sim.CmdOrderMove, ID: o.ID, Count: -1})
 		}
 		if u.Button(x+w-58, y-2, 26, 20, "▼") {
-			g.send(sim.Command{Kind: sim.CmdOrderMove, Int: i, Count: 1})
+			g.send(sim.Command{Kind: sim.CmdOrderMove, ID: o.ID, Count: 1})
 		}
 		if u.Button(x+w-30, y-2, 26, 20, "×") {
-			g.send(sim.Command{Kind: sim.CmdOrderDel, Int: i})
+			g.send(sim.Command{Kind: sim.CmdOrderDel, ID: o.ID})
 		}
 		y += 20
 		c := colGood
@@ -456,6 +454,9 @@ func (g *Game) itemDesc(id string) string {
 		}
 		return s
 	}
+	if f := g.cat.FrontByID[id]; f != nil {
+		return f.Desc
+	}
 	return ""
 }
 
@@ -541,12 +542,14 @@ func (g *Game) tabArsenal(x, y, w int) int {
 	}
 	y += 8
 	y = g.header("Авиация", x, y)
-	tac, str := 0.0, 0.0
+	tac, str, ftr := 0.0, 0.0, 0.0
 	for _, b := range v.Buildings {
 		tac += b.Aircraft["tactical"]
 		str += b.Aircraft["strategic"]
+		ftr += b.Aircraft["fighter"]
 	}
 	y = g.clickRow("Тактическая авиация", fmt.Sprintf("%.0f", tac), x, y, w, colText, "air:tactical", func() []cand { return g.airfields("tactical") })
+	y = g.clickRow("Истребители-перехватчики", fmt.Sprintf("%.0f", ftr), x, y, w, colText, "air:fighter", func() []cand { return g.airfields("fighter") })
 	y = g.clickRow("Дальняя авиация", fmt.Sprintf("%.0f", str), x, y, w, colText, "air:strategic", func() []cand { return g.airfields("strategic") })
 	y += 8
 	y = g.header("Мобильные комплексы", x, y)

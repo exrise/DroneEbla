@@ -112,8 +112,6 @@
        "trigger": {"kind": "disable_type", "target": "tpp", "count": 4}, "effects": {"export": 0.05, "tax": 0.03}},
       {"id": "ru_s_hydro", "name": "Ответ на удары по ГЭС", "hint": "Вводится, если вывести из строя 2 ГЭС Украины.",
        "trigger": {"kind": "disable_type", "target": "hpp", "count": 2}, "effects": {"export": 0.05, "import_cost": 0.05}},
-      {"id": "ru_s_npp", "name": "Санкции против Росатома", "hint": "Вводится после тяжёлого удара (ниже 50% HP) по украинской АЭС.",
-       "trigger": {"kind": "disable_type", "target": "npp", "count": 1, "hp_frac": 0.5}, "effects": {"electronics": 0.10, "import_cost": 0.10}, "morale": -3},
       {"id": "ru_s_kyiv", "name": "Ответ на массированные удары по Киеву", "hint": "Вводится после тяжёлых ударов (ниже 50% HP) по 5 объектам в 30 км от Киева.",
        "trigger": {"kind": "hit_region", "count": 5, "hp_frac": 0.5, "lon": 30.52, "lat": 50.45, "radius_km": 30}, "effects": {"tax": 0.03, "export": 0.05}},
       {"id": "ru_s_kharkiv", "name": "Ответ на взятие Харькова", "hint": "Вводится, если Россия возьмёт Харьков.",
@@ -194,12 +192,12 @@
       {"type": "reb_ua", "lon": 37.55, "lat": 48.72},
       {"type": "rtr_ua", "lon": 36.15, "lat": 49.85},
       {"type": "tochka", "lon": 37.40, "lat": 48.75}, {"type": "tochka", "lon": 35.30, "lat": 47.85},
-      {"type": "smerch_ua", "lon": 37.30, "lat": 48.55}, {"type": "smerch_ua", "lon": 36.40, "lat": 49.80},
-      {"type": "smerch_ua", "lon": 35.40, "lat": 47.70}
+      {"type": "smerch_l_ua", "lon": 37.30, "lat": 48.55}, {"type": "smerch_l_ua", "lon": 36.40, "lat": 49.80},
+      {"type": "smerch_l_ua", "lon": 35.40, "lat": 47.70}
     ],
     "unlocked": [
       "armor", "artillery", "armor_storage", "artillery_storage", "smerch_ua",
-      "mfg_ua", "radar_ua", "reb_ua", "rtr_ua", "smerch_ua", "osa", "m_9m33", "m_aam_ua"
+      "mfg_ua", "radar_ua", "reb_ua", "rtr_ua", "smerch_l_ua", "osa", "m_9m33", "m_aam_ua"
     ],
     "imports": [
       {"id": "ua_imp_elec", "name": "Китайские комплектующие (×100)", "item": "res:electronics", "amount": 100, "money": 167, "delay_h": 8, "auto_below": 60},
@@ -335,10 +333,6 @@
        "hint": "Освободите любой город с населением от 200 тысяч, который взял противник. Награда: деньги и IRIS-T.",
        "mission": {"kind": "recapture"},
        "items": {"res:money": 800, "iris_t": 1, "m_iris": 40}, "morale": 4},
-      {"id": "mis_protect_npp", "group": "Защита объектов", "name": "Награда: АЭС целы", "title": "Сохранить АЭС 72 часа",
-       "hint": "Ни одна АЭС не должна получить тяжёлый урон (ниже 50% HP) первые 72 часа войны. Награда: деньги.",
-       "mission": {"kind": "protect", "target": "npp", "hours": 72, "hp_frac": 0.5},
-       "items": {"res:money": 600}, "morale": 3},
       {"id": "mis_protect_substation", "group": "Защита объектов", "name": "Награда: сеть работает", "title": "Сохранить подстанции 48 часов",
        "hint": "Ни одна подстанция не должна получить тяжёлый урон (ниже 50% HP) первые 48 часов войны. Награда: ракеты 5В55 и деньги.",
        "mission": {"kind": "protect", "target": "substation", "hours": 48, "hp_frac": 0.5},

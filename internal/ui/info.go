@@ -105,7 +105,11 @@ func (g *Game) drawInfoPanel() {
 			py = g.kv("Дальность поражения", fmt.Sprintf("%.0f км", ut.RangeKm), px, py, pw, colText)
 		}
 		py += 6
-		py = g.para("Мобильная техника могла уехать. Чтобы ударить, выберите свою пусковую или площадку и укажите эту цель на карте.", px, py, pw, colDim)
+		hint := "Чтобы ударить, выберите свою пусковую или площадку и укажите эту цель на карте."
+		if c.Kind == 1 {
+			hint = "Мобильная техника могла уехать. " + hint
+		}
+		py = g.para(hint, px, py, pw, colDim)
 		if v.Palantir.Has {
 			py += 4
 			if u.ButtonState(px, py, pw, 26, "Удар через «Палантир»", false, v.Palantir.Active && v.War) {
@@ -193,15 +197,22 @@ func (g *Game) buildingInfo(b *sim.Building, x, y, w int) {
 		}
 		y = g.kv("Вместимость", strings.TrimSuffix(s, ", "), x, y, w, colText)
 	}
-	for k, c := range bt.Capacity {
-		y = g.kv("Мощность: "+capNames[k], fmt.Sprintf("%.0f очков/ч", c), x, y, w, colText)
+	// Порядок строк задан списками: обход карты менял бы его каждый кадр.
+	for _, k := range []string{data.CapAir, data.CapDrone, data.CapGround} {
+		if c, ok := bt.Capacity[k]; ok {
+			y = g.kv("Мощность: "+capNames[k], fmt.Sprintf("%.0f очков/ч", c), x, y, w, colText)
+		}
 	}
 	if bt.NeedNear != "" || len(bt.NeedDeposit) > 0 {
 		need := ""
 		if bt.NeedNear != "" {
 			need = fmt.Sprintf("%s в радиусе %.0f км", g.bName(bt.NeedNear), bt.NearKm)
 		}
-		for dep, km := range bt.NeedDeposit {
+		for _, dep := range []string{"oil", "gas", "coal", "ore"} {
+			km, ok := bt.NeedDeposit[dep]
+			if !ok {
+				continue
+			}
 			if need != "" {
 				need += "; "
 			}
@@ -214,8 +225,8 @@ func (g *Game) buildingInfo(b *sim.Building, x, y, w int) {
 		}
 		y = g.para("Требует: "+need, x, y, w, colDim)
 	}
-	if b.Aircraft != nil {
-		for k, n := range b.Aircraft {
+	for _, k := range []string{"tactical", "strategic", "fighter"} {
+		if n, ok := b.Aircraft[k]; ok {
 			name := map[string]string{"tactical": "Тактическая авиация", "strategic": "Дальняя авиация", "fighter": "Истребители-перехватчики"}[k]
 			y = g.kv(name, fmt.Sprintf("%.0f", n), x, y, w, colText)
 		}

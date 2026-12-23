@@ -125,6 +125,7 @@ func Load(path string, cat *data.Catalog, m *world.MapData) (*World, error) {
 			w.bldSorted = nil
 		}
 	}
+	w.migrateUnitTypes()
 	for id, u := range w.Units {
 		if cat.UnitByID[u.Type] == nil {
 			w.delUnit(id) // тип исчез из данных
@@ -149,8 +150,36 @@ func Load(path string, cat *data.Catalog, m *world.MapData) (*World, error) {
 		w.Projs = map[uint32]*Projectile{}
 	}
 	w.Attach(cat, m)
+	for _, sd := range w.Sides {
+		for i := range sd.Orders { // позиции из прошлых версий номеров не имели
+			if sd.Orders[i].ID == 0 {
+				sd.Orders[i].ID = w.newID()
+			}
+		}
+	}
 	w.migrateStorage()
 	return &w, nil
+}
+
+// oldUnitIDs — переименованные типы юнитов.
+var oldUnitIDs = map[string]string{
+	"smerch_ua": "smerch_l_ua", // id пусковой совпадал с id её ракеты
+}
+
+// migrateUnitTypes переименовывает типы юнитов и их метки разведки в сохранениях прошлых версий.
+func (w *World) migrateUnitTypes() {
+	for _, u := range w.Units {
+		if n, ok := oldUnitIDs[u.Type]; ok {
+			u.Type = n
+		}
+	}
+	for _, sd := range w.Sides {
+		for _, c := range sd.Known {
+			if n, ok := oldUnitIDs[c.Type]; ok && c.Kind == 1 {
+				c.Type = n
+			}
+		}
+	}
 }
 
 // migrateStorage: в сохранении из версии без складов стартовые склады берутся из данных, иначе запасы сгорели бы.

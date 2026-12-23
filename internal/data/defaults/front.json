@@ -1,9 +1,9 @@
 [
-  {"id": "armor", "name": "Бронетехника (×10)", "cost": {"money": 25, "steel": 10, "fuel": 2, "electronics": 1}, "cap": "ground", "cap_points": 10, "batch": 10},
-  {"id": "artillery", "name": "Артиллерия (×10)", "cost": {"money": 15, "steel": 8, "ammo": 2}, "cap": "ground", "cap_points": 8, "batch": 10},
-  {"id": "fpv", "name": "FPV-дроны (×200)", "cost": {"money": 0.08, "electronics": 3, "ammo": 1}, "cap": "drone", "cap_points": 2, "batch": 200, "power": 1},
-  {"id": "armor_storage", "name": "Расконсервация бронетехники (×10)", "cost": {"money": 5, "steel": 1, "fuel": 1}, "cap": "ground", "cap_points": 3, "batch": 10},
-  {"id": "artillery_storage", "name": "Расконсервация артиллерии (×10)", "cost": {"money": 2, "steel": 1}, "cap": "ground", "cap_points": 2, "batch": 10},
-  {"id": "fpv_fiber", "name": "FPV на оптоволокне (×200)", "cost": {"money": 0.14, "electronics": 4, "ammo": 1.2}, "cap": "drone", "cap_points": 3, "batch": 200, "power": 1.4},
-  {"id": "fpv_ai", "name": "FPV с ИИ-наведением (×200)", "cost": {"money": 0.2, "electronics": 7, "ammo": 1.2}, "cap": "drone", "cap_points": 4, "batch": 200, "power": 1.9}
+  {"id": "armor", "name": "Бронетехника (×10)", "cost": {"money": 25, "steel": 10, "fuel": 2, "electronics": 1}, "cap": "ground", "cap_points": 10, "batch": 10, "desc": "Танки и боевые машины: главная сила прорыва и обороны. Без топлива воюют намного хуже."},
+  {"id": "artillery", "name": "Артиллерия (×10)", "cost": {"money": 15, "steel": 8, "ammo": 2}, "cap": "ground", "cap_points": 8, "batch": 10, "desc": "Орудия и миномёты. Без снарядов воюют намного хуже."},
+  {"id": "fpv", "name": "FPV-дроны (×200)", "cost": {"money": 0.08, "electronics": 3, "ammo": 1}, "cap": "drone", "cap_points": 2, "batch": 200, "power": 1, "desc": "Ударные дроны переднего края: усиливают войска на всех направлениях."},
+  {"id": "armor_storage", "name": "Расконсервация бронетехники (×10)", "cost": {"money": 5, "steel": 1, "fuel": 1}, "cap": "ground", "cap_points": 3, "batch": 10, "desc": "Ремонт и возврат в строй машин со склада хранения: дешевле новых, пока запас не кончится."},
+  {"id": "artillery_storage", "name": "Расконсервация артиллерии (×10)", "cost": {"money": 2, "steel": 1}, "cap": "ground", "cap_points": 2, "batch": 10, "desc": "Возврат орудий со склада хранения: дешевле новых, пока запас не кончится."},
+  {"id": "fpv_fiber", "name": "FPV на оптоволокне (×200)", "cost": {"money": 0.14, "electronics": 4, "ammo": 1.2}, "cap": "drone", "cap_points": 3, "batch": 200, "power": 1.4, "desc": "FPV с управлением по оптоволокну: на фронте сильнее обычных."},
+  {"id": "fpv_ai", "name": "FPV с ИИ-наведением (×200)", "cost": {"money": 0.2, "electronics": 7, "ammo": 1.2}, "cap": "drone", "cap_points": 4, "batch": 200, "power": 1.9, "desc": "FPV с захватом цели: самая сильная версия дрона переднего края."}
 ]

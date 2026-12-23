@@ -57,6 +57,7 @@
   "intel_points": 0.3,
   "forces_points": 0.5,
   "aircraft_loss": 0.03,
+  "capture_aircraft_loss": 0.25,
   "placement_kinds": ["ad", "radar", "reb", "rtr", "launcher"],
   "placement_buildings": ["training_center"],
   "low_interceptor": 20, "keep_stock_batch": 20, "sell_keep_min": 1000, "sell_rate": {"fuel": 0.04, "steel": 0.06, "ammo": 0.07, "electronics": 0.4},

@@ -88,10 +88,11 @@ type Game struct {
 	menuCheat      bool // галочка «всё открыто» в настройке песочницы
 	set            Settings
 	setPath        string
-	nameField      TextField // поле «Имя игрока» в настройках
-	setDirty       bool      // настройки изменены и ещё не записаны на диск
-	setWrote       time.Time // когда settings.json писался в последний раз
-	winSeen        [2]int    // последний замеченный размер окна и тик, когда он появился
+	conn           *connAttempt // идущее подключение к хосту (nil — нет)
+	nameField      TextField    // поле «Имя игрока» в настройках
+	setDirty       bool         // настройки изменены и ещё не записаны на диск
+	setWrote       time.Time    // когда settings.json писался в последний раз
+	winSeen        [2]int       // последний замеченный размер окна и тик, когда он появился
 	winSeenAt      int
 	effScale       float64 // масштаб интерфейса, который действует сейчас (1 = 100%)
 	capped         bool    // выбранный масштаб урезан: интерфейс не помещается
@@ -327,6 +328,9 @@ func (g *Game) draw(screen *ebiten.Image) {
 		g.disc.Close()
 		g.disc = nil
 	}
+	if g.scene != sceneConnect {
+		g.cancelConnect()
+	}
 	switch g.scene {
 	case sceneMenu:
 		g.drawMenu()
@@ -537,7 +541,71 @@ func (g *Game) drawHostSetup() {
 	g.menuError(cx, by+60)
 }
 
+// connAttempt — подключение к хосту в фоне: набор номера и рукопожатие длятся до двух десятков секунд,
+// и окно всё это время должно отвечать.
+type connAttempt struct {
+	addr string
+	done chan connResult
+}
+
+type connResult struct {
+	cl  *netplay.Client
+	err error
+}
+
+func (g *Game) startConnect(addr string) {
+	g.menuErr = ""
+	a := &connAttempt{addr: addr, done: make(chan connResult, 1)}
+	g.conn = a
+	hash := g.dataHash
+	go func() {
+		defer crash.Guard("ui.connect")
+		cl, err := netplay.Connect(addr, hash)
+		a.done <- connResult{cl, err}
+	}()
+}
+
+// cancelConnect бросает идущее подключение: если оно всё же удастся, соединение сразу закрывается.
+func (g *Game) cancelConnect() {
+	a := g.conn
+	if a == nil {
+		return
+	}
+	g.conn = nil
+	go func() {
+		defer crash.Guard("ui.connect.cancel")
+		if r := <-a.done; r.err == nil {
+			r.cl.Close()
+		}
+	}()
+}
+
+// drawConnecting рисует ожидание подключения и забирает его итог.
+func (g *Game) drawConnecting() {
+	a := g.conn
+	cx, y := g.menuFrame("Подключение к игре")
+	ty := g.centerText("Подключаемся к "+a.addr+"…", cx, float64(y), menuW, 14, colText)
+	if g.ui.Button(cx-menuW/2+20, int(ty)+20, menuW-40, 36, "Отмена") {
+		g.cancelConnect()
+		return
+	}
+	select {
+	case r := <-a.done:
+		g.conn = nil
+		if r.err != nil {
+			g.menuErr = "Ошибка: " + r.err.Error()
+		} else {
+			g.openLobby(r.cl)
+		}
+	default:
+	}
+}
+
 func (g *Game) drawConnect() {
+	if g.conn != nil {
+		g.drawConnecting()
+		return
+	}
 	u := &g.ui
 	if g.disc == nil {
 		g.disc = netplay.NewDiscovery(g.dataHash)
@@ -566,12 +634,7 @@ func (g *Game) drawConnect() {
 			lbl += " (идёт партия)"
 		}
 		if u.ButtonState(cx-menuW/2+20, ly, menuW-40, 34, lbl, false, ok) {
-			cl, err := netplay.Connect(net.JoinHostPort(f.IP, strconv.Itoa(f.Port)), g.dataHash)
-			if err != nil {
-				g.menuErr = "Ошибка: " + err.Error()
-			} else {
-				g.openLobby(cl)
-			}
+			g.startConnect(net.JoinHostPort(f.IP, strconv.Itoa(f.Port)))
 		}
 		ly += 40
 	}
@@ -584,12 +647,7 @@ func (g *Game) drawConnect() {
 		g.scene = sceneMenu
 	}
 	if act {
-		cl, err := netplay.Connect(strings.TrimSpace(g.ipField.Text), g.dataHash)
-		if err != nil {
-			g.menuErr = "Ошибка: " + err.Error()
-		} else {
-			g.openLobby(cl)
-		}
+		g.startConnect(strings.TrimSpace(g.ipField.Text))
 	}
 	g.menuError(cx, by+60)
 }

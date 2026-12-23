@@ -65,7 +65,7 @@ func (a *AI) economy(w *sim.World, v *sim.View) {
 		}
 		for i := len(orders) - 1; i >= 0; i-- {
 			for _, old := range alts[best+1:] {
-				if orders[i].Item == old && a.cmd(w, sim.Command{Kind: sim.CmdOrderDel, Int: i}) == "" {
+				if orders[i].Item == old && a.cmd(w, sim.Command{Kind: sim.CmdOrderDel, ID: orders[i].ID}) == "" {
 					orders = append(orders[:i], orders[i+1:]...)
 					break
 				}
@@ -85,7 +85,7 @@ func (a *AI) economy(w *sim.World, v *sim.View) {
 					continue
 				}
 				ordered = true
-				if held >= limit && a.cmd(w, sim.Command{Kind: sim.CmdOrderDel, Int: i}) == "" {
+				if held >= limit && a.cmd(w, sim.Command{Kind: sim.CmdOrderDel, ID: orders[i].ID}) == "" {
 					orders = append(orders[:i], orders[i+1:]...)
 				}
 			}
@@ -254,7 +254,11 @@ func (a *AI) mobilizeSmart(w *sim.World, v *sim.View, men, money float64) {
 		default:
 			// Крайние меры (удар по морали и выпуску): люди упали ниже 60% от максимума или ниже порога,
 			// либо фронт отступает, а людей меньше максимума.
-			losing := a.trend[0]+a.trend[1]+a.trend[2] < -3
+			total := 0.0
+			for _, t := range a.trend {
+				total += t
+			}
+			losing := total < -3
 			heavy := c.HeavyMenFrac
 			if heavy <= 0 {
 				heavy = 0.6

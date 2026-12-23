@@ -34,7 +34,7 @@ import (
 const SurrenderTeamMsg = "Сдаться можно, только если вы один на своей стороне"
 
 // Version — версия протокола.
-const Version = 21
+const Version = 22
 
 // DefaultPort — порт по умолчанию.
 const DefaultPort = 27015

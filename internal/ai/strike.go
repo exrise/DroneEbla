@@ -212,24 +212,8 @@ func (a *AI) plan(w *sim.World, s source, tgts []*target, stock map[string]float
 				continue // медленный дрон ещё не доказал, что долетает: пока не пришли итоги первого залпа, второй не пускаем
 			}
 			sp := sim.StrikePlan{Source: s.id, Munition: id, Count: count, Target: sim.Pt{X: t.c.X, Y: t.c.Y}}
-			var wps []sim.Pt
-			if a.cfg.Smart && (m.Kind == "drone" || (m.Kind == "cruise" && m.Class != "high")) {
-				if r := a.route(s.x, s.y, t.c.X, t.c.Y); len(r) > 0 {
-					sp.Waypoints = r
-					if w.ValidateStrike(a.side, sp) == "" {
-						wps = r
-					} else {
-						sp.Waypoints = nil
-					}
-				}
-			}
-			if w.ValidateStrike(a.side, sp) != "" && a.cfg.Smart && (m.Kind == "drone" || (m.Kind == "cruise" && m.Class != "high")) {
-				if r := a.corridor(w, sp, s.x, s.y); r != nil {
-					sp.Waypoints = r
-					wps = r
-				}
-			}
-			if w.ValidateStrike(a.side, sp) != "" {
+			wps, ok := a.waypoints(w, m, sp, s)
+			if !ok {
 				continue
 			}
 			stock[id] -= float64(count)
@@ -242,6 +226,30 @@ func (a *AI) plan(w *sim.World, s source, tgts []*target, stock map[string]float
 		}
 	}
 	return plan{}, false
+}
+
+// waypoints подбирает маршрут пуска sp: в обход известной ПВО, а при закрытом небе — по коридорам.
+// Второе значение false — пуск невозможен ни одним путём.
+func (a *AI) waypoints(w *sim.World, m *data.MunitionType, sp sim.StrikePlan, s source) ([]sim.Pt, bool) {
+	var wps []sim.Pt
+	routed := a.cfg.Smart && (m.Kind == "drone" || m.Kind == "decoy" || (m.Kind == "cruise" && m.Class != "high"))
+	if routed {
+		if r := a.route(s.x, s.y, sp.Target.X, sp.Target.Y); len(r) > 0 {
+			sp.Waypoints = r
+			if w.ValidateStrike(a.side, sp) == "" {
+				wps = r
+			} else {
+				sp.Waypoints = nil
+			}
+		}
+	}
+	if w.ValidateStrike(a.side, sp) != "" && routed {
+		if r := a.corridor(w, sp, s.x, s.y); r != nil {
+			sp.Waypoints = r
+			wps = r
+		}
+	}
+	return wps, w.ValidateStrike(a.side, sp) == ""
 }
 
 // recon посылает разведывательный БПЛА к самой ценной цели с устаревшими данными.
@@ -439,15 +447,16 @@ func (a *AI) decoys(w *sim.World, v *sim.View, srcs []source, order []*target, l
 					continue
 				}
 				sp := sim.StrikePlan{Source: s.id, Munition: id, Count: count, Target: sim.Pt{X: t.c.X, Y: t.c.Y}}
-				if w.ValidateStrike(a.side, sp) != "" {
+				wps, ok := a.waypoints(w, m, sp, s)
+				if !ok {
 					continue
 				}
 				eta := 0.0
 				if m.SpeedKmh > 0 {
-					eta = dist(s.x, s.y, t.c.X, t.c.Y) / m.SpeedKmh * 60
+					eta = sim.PathLength(sim.Pt{X: s.x, Y: s.y}, append(append([]sim.Pt{}, wps...), sp.Target)) / m.SpeedKmh * 60
 				}
 				delay := math.Floor(math.Max(0, math.Min(90, maxETA[t]-eta)))
-				if a.cmd(w, sim.Command{Kind: sim.CmdStrike, ID: s.id, Item: id, Count: count, X: t.c.X, Y: t.c.Y, Delay: delay}) == "" {
+				if a.cmd(w, sim.Command{Kind: sim.CmdStrike, ID: s.id, Item: id, Count: count, Pts: wps, X: t.c.X, Y: t.c.Y, Delay: delay}) == "" {
 					stock[id] -= float64(count)
 					used[s.id] += count
 					sent += count

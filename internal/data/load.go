@@ -302,7 +302,44 @@ func (c *Catalog) known(id string) bool {
 	return false
 }
 
+// uniqueIDs — id боеприпасов, юнитов, техники фронта и зданий не пересекаются: ItemCost и ItemName ищут по одному
+// общему пространству, и совпадение молча подменяет один предмет другим.
+func (c *Catalog) uniqueIDs() error {
+	seen := map[string]string{}
+	add := func(id, kind string) error {
+		if prev, ok := seen[id]; ok {
+			return fmt.Errorf("id %s занят дважды: %s и %s", id, prev, kind)
+		}
+		seen[id] = kind
+		return nil
+	}
+	for _, m := range c.Munitions {
+		if err := add(m.ID, "боеприпас"); err != nil {
+			return err
+		}
+	}
+	for _, u := range c.Units {
+		if err := add(u.ID, "юнит"); err != nil {
+			return err
+		}
+	}
+	for _, f := range c.Front {
+		if err := add(f.ID, "техника фронта"); err != nil {
+			return err
+		}
+	}
+	for _, b := range c.Buildings {
+		if err := add(b.ID, "здание"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *Catalog) validate() error {
+	if err := c.uniqueIDs(); err != nil {
+		return err
+	}
 	for _, u := range c.Units {
 		if u.Interceptor != "" && c.MunitionByID[u.Interceptor] == nil {
 			return fmt.Errorf("юнит %s: неизвестная зенитная ракета %s", u.ID, u.Interceptor)

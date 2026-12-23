@@ -80,6 +80,16 @@ const (
 	MaxCmdText = 128  // длина строк Item и Text
 )
 
+// orderIndex — место позиции госзаказа по её номеру (-1 — такой нет).
+func (sd *Side) orderIndex(id uint32) int {
+	for i := range sd.Orders {
+		if sd.Orders[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
 func (w *World) apply(c Command) string {
 	if c.Side < 0 || c.Side > 1 {
 		return "неверная сторона"
@@ -197,18 +207,20 @@ func (w *World) apply(c Command) string {
 				return ""
 			}
 		}
-		sd.Orders = append(sd.Orders, Order{Item: c.Item, Remaining: n})
-	case CmdOrderDel:
-		if c.Int < 0 || c.Int >= len(sd.Orders) {
+		sd.Orders = append(sd.Orders, Order{ID: w.newID(), Item: c.Item, Remaining: n})
+	case CmdOrderDel: // ID — позиция госзаказа
+		i := sd.orderIndex(c.ID)
+		if i < 0 {
 			return "Нет такой позиции"
 		}
-		sd.Orders = append(sd.Orders[:c.Int], sd.Orders[c.Int+1:]...)
-	case CmdOrderMove:
-		j := c.Int + c.Count
-		if c.Int < 0 || c.Int >= len(sd.Orders) || j < 0 || j >= len(sd.Orders) {
+		sd.Orders = append(sd.Orders[:i], sd.Orders[i+1:]...)
+	case CmdOrderMove: // ID — позиция, Count — на сколько строк сдвинуть
+		i := sd.orderIndex(c.ID)
+		j := i + c.Count
+		if i < 0 || j < 0 || j >= len(sd.Orders) {
 			return ""
 		}
-		sd.Orders[c.Int], sd.Orders[j] = sd.Orders[j], sd.Orders[c.Int]
+		sd.Orders[i], sd.Orders[j] = sd.Orders[j], sd.Orders[i]
 	case CmdMove:
 		return w.MoveUnit(s, c.ID, Pt{c.X, c.Y})
 	case CmdStrike:
@@ -244,12 +256,20 @@ func (w *World) apply(c Command) string {
 	case CmdMobilize:
 		return w.mobilize(s, c.Item)
 	case CmdAlloc:
-		if len(c.Vals) != NumDir {
+		// Count 1–4: изменить долю одного направления на Vals[0] (два игрока за сторону не затирают правки друг
+		// друга). Count 0: задать все доли разом (ИИ).
+		vals := sd.DirAlloc
+		switch {
+		case c.Count >= 1 && c.Count <= NumDir && len(c.Vals) == 1:
+			vals[c.Count-1] += c.Vals[0]
+		case c.Count == 0 && len(c.Vals) == NumDir:
+			copy(vals[:], c.Vals)
+		default:
 			return "нужно четыре значения"
 		}
 		sum := 0.0
 		for d := 0; d < NumDir; d++ {
-			sd.DirAlloc[d] = math.Max(0, c.Vals[d])
+			sd.DirAlloc[d] = math.Max(0, vals[d])
 			sum += sd.DirAlloc[d]
 		}
 		if sum <= 0 {

@@ -65,7 +65,7 @@ func (w *World) interceptorStocks(s int) {
 				}
 			}
 			if !have {
-				sd.Orders = append(sd.Orders, Order{Item: id, Remaining: w.cat.Rules.KeepStockBatch})
+				sd.Orders = append(sd.Orders, Order{ID: w.newID(), Item: id, Remaining: w.cat.Rules.KeepStockBatch})
 				w.Log(s, 0, fmt.Sprintf("Автозаказ: %s ×%d", m.Name, w.cat.Rules.KeepStockBatch))
 			}
 		}

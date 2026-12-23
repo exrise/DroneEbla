@@ -122,7 +122,7 @@
    "speed_road": 55, "speed_off": 25, "pack_min": 10, "deploy_min": 15, "vision": 2,
    "munitions": ["tochka_u"], "salvo": 1, "reload_min": 60,
    "cost": {"money": 10, "steel": 15, "electronics": 10}, "cap": "ground", "cap_points": 30, "desc": "ОТРК «Точка-У» — тактический баллистический комплекс, дальность около 120 км; запас ракет ограничен."},
-  {"id": "smerch_ua", "name": "РСЗО «Смерч»", "short": "РСЗО", "side": "ua", "kind": "launcher", "hp": 20,
+  {"id": "smerch_l_ua", "name": "РСЗО «Смерч»", "short": "РСЗО", "side": "ua", "kind": "launcher", "hp": 20,
    "speed_road": 60, "speed_off": 25, "pack_min": 5, "deploy_min": 5, "vision": 2,
    "munitions": ["smerch_ua"], "salvo": 12, "reload_min": 60,
    "cost": {"money": 10, "steel": 15, "electronics": 5}, "cap": "ground", "cap_points": 20, "desc": "РСЗО «Смерч» (реактивная система залпового огня) — залп из 12 ракет на дальность около 70 км."},

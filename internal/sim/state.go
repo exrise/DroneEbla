@@ -96,6 +96,7 @@ type Projectile struct {
 	Home      Pt
 	Returning bool
 	Delay     float64 // минут до старта
+	Held      float64 // задержка пуска из приказа, мин: такой пуск срывается, если пусковая снялась с места
 	Engaged   int
 	Source    uint32
 	Group     uint32
@@ -110,6 +111,7 @@ type StrikeGroup struct {
 	Total    int
 	Arrived  int
 	Downed   int
+	Canceled bool // о сорванном пуске уже сообщили
 	X, Y     float64
 }
 
@@ -175,6 +177,7 @@ type Contact struct {
 
 // Order — позиция госзаказа.
 type Order struct {
+	ID        uint32 // постоянный номер позиции: приказы ссылаются на него, а не на строку списка
 	Item      string
 	Remaining int // -1 — непрерывно
 	Progress  float64
@@ -200,7 +203,17 @@ type Event struct {
 	Level  int // 0 инфо, 1 важно, 2 тревога
 	X, Y   float64
 	HasPos bool
+	// Kind и поля ниже — то же событие в машинном виде (для ИИ): текст предназначен игроку и может меняться.
+	Kind      string
+	Munition  string
+	Got, Sent int // итог удара: долетело из выпущенных
 }
+
+// Виды событий с машинными полями.
+const (
+	EventStrikeResult = "strike_result"
+	EventReconLost    = "recon_lost"
+)
 
 // Direction — силы направления.
 type Direction struct {
@@ -426,6 +439,15 @@ func (w *World) logAt(side, level int, text string, x, y float64, has bool) {
 	s.Events = append(s.Events, Event{ID: w.NextEvent, Time: w.Time, Text: text, Level: level, X: x, Y: y, HasPos: has})
 	if len(s.Events) > 300 {
 		s.Events = s.Events[len(s.Events)-300:]
+	}
+}
+
+// tagEvent дописывает машинные поля к последнему событию стороны.
+func (w *World) tagEvent(side int, kind, munition string, got, sent int) {
+	ev := w.Sides[side].Events
+	if n := len(ev); n > 0 {
+		e := &ev[n-1]
+		e.Kind, e.Munition, e.Got, e.Sent = kind, munition, got, sent
 	}
 }
 

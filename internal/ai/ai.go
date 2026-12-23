@@ -4,7 +4,6 @@
 package ai
 
 import (
-	"fmt"
 	"math"
 	"math/rand"
 	"strconv"
@@ -63,9 +62,7 @@ type AI struct {
 	netHist     [sim.NumDir][]float64 // тайлов +/− за последние часы
 	lossHist    [sim.NumDir][]float64 // наши потери людей за последние часы
 	lastLoss    [sim.NumDir]float64   // накопленные потери на прошлом снимке
-	moraleHist  []float64             // мораль по часам
 	assess      [sim.NumDir]int       // оценка направлений (assessLosing…assessWinning)
-	failed      []string              // отказы приказов командующего с прошлого решения (идут в промпт)
 }
 
 // New создаёт ИИ для стороны side. Если для стороны нет настроек, ИИ бездействует.
@@ -119,7 +116,7 @@ func (a *AI) Tick(w *sim.World) {
 	a.sampleFront(w, v)
 	pn := a.pressureByDir(w, v)
 	for d := 0; d < sim.NumDir; d++ {
-		a.assess[d], _ = a.dirAssess(v, d, pn[d])
+		a.assess[d] = a.dirAssess(v, d, pn[d])
 	}
 	a.economy(w, v)
 	a.front(w, v)
@@ -164,18 +161,16 @@ func (a *AI) readEvents(v *sim.View) {
 			continue
 		}
 		a.evSeen = e.ID
-		if a.cfg.Smart && strings.HasPrefix(e.Text, "Итог удара (") && !strings.Contains(e.Text, "ложная") {
-			var got, sent int
-			if i := strings.Index(e.Text, "долетело "); i >= 0 {
-				if n, _ := fmt.Sscanf(e.Text[i:], "долетело %d из %d", &got, &sent); n == 2 && sent > 0 {
-					k := math.Min(0.3, float64(sent)/60)
-					a.reachEMA = a.reachEMA*(1-k) + float64(got)/float64(sent)*k
-					a.noteReach(e.Text, got, sent, v.Time)
-					a.noteResult(v, e, got)
-				}
+		switch e.Kind {
+		case sim.EventStrikeResult:
+			m := a.cat.MunitionByID[e.Munition]
+			if a.cfg.Smart && m != nil && m.Kind != "decoy" && e.Sent > 0 {
+				k := math.Min(0.3, float64(e.Sent)/60)
+				a.reachEMA = a.reachEMA*(1-k) + float64(e.Got)/float64(e.Sent)*k
+				a.noteReach(e.Munition, e.Got, e.Sent, v.Time)
+				a.noteResult(v, e, e.Got)
 			}
-		}
-		if strings.HasPrefix(e.Text, "Потерян разведчик") {
+		case sim.EventReconLost:
 			if a.cfg.Smart {
 				// Каждая потеря удлиняет паузу: 6 ч, 12 ч, 24 ч… (штраф спадает со временем).
 				a.reconFails++
@@ -220,34 +215,23 @@ type reachStat struct {
 	fails         int // залпов подряд, из которых не долетело ни одного
 }
 
-// noteReach учитывает итог залпа «Итог удара (Название): долетело N из M» для боеприпаса с этим названием.
-func (a *AI) noteReach(text string, got, sent int, now float64) {
-	i, j := strings.Index(text, "("), strings.Index(text, "): долетело")
-	if i < 0 || j <= i {
-		return
+// noteReach учитывает итог залпа боеприпаса id: долетело got из sent.
+func (a *AI) noteReach(id string, got, sent int, now float64) {
+	st := a.mReach[id]
+	if st == nil {
+		st = &reachStat{}
+		a.mReach[id] = st
 	}
-	name := text[i+1 : j]
-	for _, m := range a.cat.Munitions {
-		if m.Name != name || data.SideIndex(m.Side) != a.side {
-			continue
-		}
-		st := a.mReach[m.ID]
-		if st == nil {
-			st = &reachStat{}
-			a.mReach[m.ID] = st
-		}
-		st.sent += float64(sent)
-		st.got += float64(got)
-		st.at = now
-		if got == 0 {
-			st.fails++
-		} else {
-			st.fails = 0
-		}
-		if st.sent > 100 {
-			st.sent, st.got = st.sent/2, st.got/2 // старые залпы забываются
-		}
-		return
+	st.sent += float64(sent)
+	st.got += float64(got)
+	st.at = now
+	if got == 0 {
+		st.fails++
+	} else {
+		st.fails = 0
+	}
+	if st.sent > 100 {
+		st.sent, st.got = st.sent/2, st.got/2 // старые залпы забываются
 	}
 }
 
@@ -300,16 +284,4 @@ func (a *AI) hopelessSalvo(id string) float64 {
 		base = 24
 	}
 	return base * math.Pow(2, math.Min(3, float64(a.failStreak(id)/2)))
-}
-
-// noteFail запоминает отказ приказа командующего, чтобы сообщить о нём в следующем запросе.
-func (a *AI) noteFail(text string) {
-	for _, f := range a.failed {
-		if f == text {
-			return
-		}
-	}
-	if len(a.failed) < 8 {
-		a.failed = append(a.failed, text)
-	}
 }
