@@ -399,6 +399,12 @@ func (g *Game) drawEntities(dst *ebiten.Image) *hoverItem {
 			s := g.m.TileKm * z * 0.4
 			strokeRect(dst, sx-s, sy-s, 2*s, 2*s, color.RGBA{150, 110, 50, 200}, 1)
 		}
+		for _, i := range v.FortQueue {
+			cx, cy := g.m.TileCenter(i%g.m.W, i/g.m.W)
+			sx, sy := g.cam.ToScreen(cx, cy)
+			s := g.m.TileKm * z * 0.2
+			strokeRect(dst, sx-s, sy-s, 2*s, 2*s, color.RGBA{150, 110, 50, 110}, 1)
+		}
 	}
 	// Города.
 	for ci, c := range g.m.Cities {

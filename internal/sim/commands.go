@@ -33,8 +33,10 @@ const (
 	CmdPause           = "pause"
 	CmdBuild           = "build"
 	CmdRepair          = "repair"
+	CmdRepairFirst     = "repair_first"
 	CmdMask            = "mask"
 	CmdFort            = "fort"
+	CmdFortClear       = "fort_clear"
 	CmdOrderAdd        = "order_add"
 	CmdOrderDel        = "order_del"
 	CmdOrderMove       = "order_move"
@@ -130,6 +132,15 @@ func (w *World) apply(c Command) string {
 			return "Нет такого здания"
 		}
 		b.Repair = c.Int != 0
+	case CmdRepairFirst:
+		b, ok := w.Buildings[c.ID]
+		if !ok || b.Side != s {
+			return "Нет такого здания"
+		}
+		b.Priority = c.Int != 0
+		if b.Priority {
+			b.Repair = true
+		}
 	case CmdMask:
 		b, ok := w.Buildings[c.ID]
 		if !ok || b.Side != s {
@@ -146,46 +157,68 @@ func (w *World) apply(c Command) string {
 		w.spend(s, SpendOther, cost[data.ResMoney])
 		b.Masked = true
 	case CmdFort:
-		cost := data.ToRes(r.FortCost)
-		n, alien, busyN, poor := 0, 0, 0, 0
+		// Тайлы сверх лимита одновременных строек и те, на которые пока нет ресурсов, ждут в очереди.
+		queued := map[int]bool{}
+		for _, o := range w.FortQueue {
+			if o.Side == s {
+				queued[o.Tile] = true
+			}
+		}
+		n, alien, busyN := 0, 0, 0
+		var added []int
 		for _, p := range c.Pts {
 			i := w.tileOf(p.X, p.Y)
 			if i < 0 || w.OwnerSide(i) != s || w.m.Terrain[i] != world.TerrainLand {
 				alien++
 				continue
 			}
-			if _, busy := w.FortJobs[i]; busy || w.Fort[i] >= 3 {
+			if _, busy := w.FortJobs[i]; busy || queued[i] || w.Fort[i] >= 3 {
 				busyN++
 				continue
 			}
-			if !sd.Res.Covers(cost, 1) {
-				poor++
-				continue
-			}
-			sd.Res.Add(cost, -1)
-			w.spend(s, SpendOther, cost[data.ResMoney])
-			w.FortJobs[i] = 0
+			queued[i] = true
+			added = append(added, i)
+			w.FortQueue = append(w.FortQueue, FortOrder{Tile: i, Side: s})
 			n++
 		}
+		w.startForts(s)
 		var skip []string
 		if alien > 0 {
 			skip = append(skip, fmt.Sprintf("%d не своя суша", alien))
 		}
 		if busyN > 0 {
-			skip = append(skip, fmt.Sprintf("%d уже строятся или укреплены до максимума", busyN))
-		}
-		if poor > 0 {
-			skip = append(skip, fmt.Sprintf("%d — не хватило ресурсов", poor))
+			skip = append(skip, fmt.Sprintf("%d уже строятся, в очереди или укреплены до максимума", busyN))
 		}
 		if n == 0 {
 			if len(skip) == 0 {
-				return "Нельзя укрепить выбранные тайлы (нужна своя суша и ресурсы)"
+				return "Нельзя укрепить выбранные тайлы (нужна своя суша)"
 			}
 			return "Ничего не укреплено: " + strings.Join(skip, ", ")
 		}
-		if len(skip) > 0 {
-			w.Log(s, 0, fmt.Sprintf("Укрепление: начато %d из %d тайлов, пропущены: %s", n, len(c.Pts), strings.Join(skip, ", ")))
+		started := 0
+		for _, i := range added {
+			if _, ok := w.FortJobs[i]; ok {
+				started++
+			}
 		}
+		if len(skip) > 0 || started < n {
+			text := fmt.Sprintf("Укрепление: начато %d из %d тайлов", started, len(c.Pts))
+			if started < n {
+				text += fmt.Sprintf(", в очереди %d", n-started)
+			}
+			if len(skip) > 0 {
+				text += ", пропущены: " + strings.Join(skip, ", ")
+			}
+			w.Log(s, 0, text)
+		}
+	case CmdFortClear:
+		keep := w.FortQueue[:0]
+		for _, o := range w.FortQueue {
+			if o.Side != s {
+				keep = append(keep, o)
+			}
+		}
+		w.FortQueue = keep
 	case CmdOrderAdd:
 		if !sd.Unlocked[c.Item] {
 			return "Не изучено"
@@ -540,6 +573,18 @@ func (w *World) autoImportTick(s int) {
 	}
 }
 
+// MobPrice — цена набора с надбавкой: каждый недавний набор (calls — их время в игровых минутах) добавляет
+// price_step к цене, и эта надбавка равномерно сходит на нет за price_cool_days суток.
+func MobPrice(mb data.Mobilization, calls []float64, now float64) float64 {
+	k := 1.0
+	if life := mb.PriceCoolDays * 24 * 60; mb.PriceStep > 0 && life > 0 {
+		for _, t := range calls {
+			k += mb.PriceStep * clamp(1-(now-t)/life, 0, 1)
+		}
+	}
+	return math.Round(mb.Money * k)
+}
+
 // MobilizationReady — можно ли объявить.
 func (w *World) MobilizationReady(s int, mb data.Mobilization) string {
 	sd := w.Sides[s]
@@ -552,8 +597,8 @@ func (w *World) MobilizationReady(s int, mb data.Mobilization) string {
 	if !mb.Foreign && sd.People < mb.Men {
 		return "Исчерпан мобилизационный резерв"
 	}
-	if sd.Res[data.ResMoney] < mb.Money {
-		return "Нужно " + data.MoneyText(s, mb.Money)
+	if price := MobPrice(mb, sd.MobCalls[mb.ID], w.Time); sd.Res[data.ResMoney] < price {
+		return "Нужно " + data.MoneyText(s, price)
 	}
 	return ""
 }
@@ -567,8 +612,22 @@ func (w *World) mobilize(s int, id string) string {
 		if e := w.MobilizationReady(s, mb); e != "" {
 			return e
 		}
-		sd.Res[data.ResMoney] -= mb.Money
-		w.spend(s, SpendOther, mb.Money)
+		price := MobPrice(mb, sd.MobCalls[mb.ID], w.Time)
+		sd.Res[data.ResMoney] -= price
+		w.spend(s, SpendOther, price)
+		if mb.PriceStep > 0 {
+			// Остывшие наборы на цену уже не влияют.
+			calls := []float64{w.Time}
+			for _, t := range sd.MobCalls[mb.ID] {
+				if w.Time-t < mb.PriceCoolDays*24*60 {
+					calls = append(calls, t)
+				}
+			}
+			if sd.MobCalls == nil {
+				sd.MobCalls = map[string][]float64{}
+			}
+			sd.MobCalls[mb.ID] = calls
+		}
 		if !mb.Foreign {
 			sd.People -= mb.Men
 		}

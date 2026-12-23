@@ -1807,7 +1807,7 @@ func TestStocksAndImports(t *testing.T) {
 	if e := w.Apply(Command{Kind: CmdSell, Side: data.RU, Item: "res:fuel", Count: 0}); e != "" {
 		t.Fatal(e)
 	}
-	if math.Abs(ru.Res[data.ResFuel]-w.cat.Rules.SellKeepMin) > 1 || ru.Res[data.ResMoney] <= m0 {
+	if math.Abs(ru.Res[data.ResFuel]-w.cat.Rules.SellKeepFrac*w.storageCaps(data.RU)["fuel"]) > 1 || ru.Res[data.ResMoney] <= m0 {
 		t.Fatalf("после продажи топлива %.0f, деньги %.0f→%.0f", ru.Res[data.ResFuel], m0, ru.Res[data.ResMoney])
 	}
 	if e := w.Apply(Command{Kind: CmdSell, Side: data.RU, Item: "res:ammo"}); e == "" {

@@ -421,6 +421,10 @@ func (w *World) impact(p *Projectile, m *data.MunitionType) {
 		if bt.Untargetable {
 			continue
 		}
+		// Маскировка: по замаскированному объекту попадают реже, даже если его место известно.
+		if b.Masked && w.rng.Float64() >= w.cat.Rules.MaskAccuracy {
+			continue
+		}
 		hit = true
 		before := b.HP
 		b.HP = math.Max(0, b.HP-m.Damage)

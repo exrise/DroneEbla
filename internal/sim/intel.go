@@ -95,7 +95,10 @@ func (w *World) observe(s int, id uint32, sensor, source string) {
 				c.Class = "крупный объект"
 			}
 		case "agent":
-			c.Type = b.Type
+			c.Type, c.HP = b.Type, b.frac()
+			if b.Built < 1 {
+				c.HP = 0
+			}
 		}
 		c.Seen, c.Source = w.Time, source
 		return
@@ -377,17 +380,23 @@ func (w *World) agents(s int, dtMin float64) {
 		return
 	}
 	sd.AgentTimer = 0
+	// Агентура сообщает только новое: неизвестные объекты и стройки, изменившееся состояние
+	// повреждённых объектов, появившиеся или сменившие позицию ПВО и пусковые.
 	var ids []uint32
 	for _, b := range w.buildingsByID() {
-		id := b.ID
-		if b.Side != s {
-			ids = append(ids, id)
+		if b.Side != s && w.agentNews(sd.Known[b.ID], b) {
+			ids = append(ids, b.ID)
 		}
 	}
 	for _, u := range w.unitsByID() {
-		id := u.ID
-		if u.Side != s {
-			ids = append(ids, id, id) // юниты интереснее
+		if u.Side == s {
+			continue
+		}
+		if k := w.cat.UnitByID[u.Type].Kind; k != "ad" && k != "launcher" {
+			continue
+		}
+		if c := sd.Known[u.ID]; c == nil || c.Type != u.Type || dist(c.X, c.Y, u.X, u.Y) > agentMoveKm {
+			ids = append(ids, u.ID, u.ID) // юниты интереснее
 		}
 	}
 	if len(ids) == 0 {
@@ -396,14 +405,38 @@ func (w *World) agents(s int, dtMin float64) {
 	id := ids[w.rng.Intn(len(ids))]
 	w.observe(s, id, "agent", "агентура/OSINT")
 	if c := sd.Known[id]; c != nil {
-		name := c.Type
+		text := c.Type
 		if b := w.cat.BuildingByID[c.Type]; b != nil {
-			name = b.Name
+			text = "объект «" + b.Name + "»"
+			if tb := w.Buildings[id]; tb != nil && tb.Built < 1 {
+				text = "стройка «" + b.Name + "»"
+			} else if c.HP >= 0 && c.HP < 0.99 {
+				text = fmt.Sprintf("«%s» повреждён, цело %.0f%%", b.Name, c.HP*100)
+			}
 		} else if u := w.cat.UnitByID[c.Type]; u != nil {
-			name = u.Name
+			text = "замечена техника «" + u.Name + "»"
 		}
-		w.LogAt(s, 0, "Донесение агентуры: замечен объект «"+name+"»", c.X, c.Y)
+		w.LogAt(s, 0, "Донесение агентуры: "+text, c.X, c.Y)
 	}
+}
+
+// agentMoveKm — на сколько должна сместиться техника, чтобы донесение о ней было новостью.
+const agentMoveKm = 3
+
+// agentNews — есть ли о здании b что сообщить сверх метки c.
+func (w *World) agentNews(c *Contact, b *Building) bool {
+	if c == nil || c.Type == "" {
+		return true
+	}
+	hp := b.frac()
+	if b.Built < 1 {
+		hp = 0
+	}
+	known := c.HP
+	if known < 0 {
+		known = 1 // довоенные данные: объект считается целым
+	}
+	return math.Abs(hp-known) > 0.05
 }
 
 // socialPost планирует подтверждение прилёта по зданию b в соцсетях: если оно

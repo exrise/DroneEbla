@@ -214,3 +214,175 @@ func TestStrikeResultEventFields(t *testing.T) {
 	}
 	t.Fatal("нет события с итогом удара")
 }
+
+// Взятие Донецка и Луганска проходит настоящий захват тайла: города есть на карте и заметны правилам.
+func TestRecaptureByCapture(t *testing.T) {
+	w := newWarWorld(t)
+	for _, c := range w.m.Cities {
+		if c.Name == "Луганск" {
+			w.captureTile(w.tileOf(c.X, c.Y), data.UA)
+		}
+	}
+	if !w.Sides[data.UA].AidDone["mis_recapture_luhansk"] {
+		t.Fatal("задание не выполнено")
+	}
+}
+
+// Продажа вручную не трогает долю вместимости склада.
+func TestSellKeepsShareOfStorage(t *testing.T) {
+	w := newTestWorld(t)
+	sd := w.Sides[data.RU]
+	keep := w.cat.Rules.SellKeepFrac * w.storageCaps(data.RU)["steel"]
+	sd.Res[data.ResSteel] = keep + 500
+	if e := w.Apply(Command{Side: data.RU, Kind: CmdSell, Item: "res:steel"}); e != "" {
+		t.Fatal(e)
+	}
+	if got := sd.Res[data.ResSteel]; got < keep || got > keep+1 {
+		t.Fatalf("осталось %v, неприкосновенный остаток %v", got, keep)
+	}
+}
+
+// Каждый набор контрактников дорожает, и надбавка сходит на нет; потерянная рабочая сила возвращается.
+func TestRecruitPriceAndLaborRecover(t *testing.T) {
+	w := newTestWorld(t)
+	sd := w.Sides[data.RU]
+	var mb data.Mobilization
+	for _, m := range w.cat.Sides[data.RU].Mobilization {
+		if m.ID == "ru_contract" {
+			mb = m
+		}
+	}
+	sd.Res[data.ResMoney] = 10000
+	if e := w.Apply(Command{Side: data.RU, Kind: CmdMobilize, Item: mb.ID}); e != "" {
+		t.Fatal(e)
+	}
+	price := func() float64 { return MobPrice(mb, sd.MobCalls[mb.ID], w.Time) }
+	if got := price(); got != mb.Money*(1+mb.PriceStep) {
+		t.Fatalf("цена после набора %v", got)
+	}
+	w.Time += mb.PriceCoolDays * 24 * 60
+	if got := price(); got != mb.Money {
+		t.Fatalf("надбавка не остыла: %v", got)
+	}
+
+	sd.LaborLoss = 0.1
+	for h := 0.0; h < 24*w.cat.Rules.LaborRecoveryDays; h++ {
+		w.economy(1)
+	}
+	if sd.LaborLoss < 0.03 || sd.LaborLoss > 0.04 {
+		t.Fatalf("за срок восстановления должно остаться около трети: %v", sd.LaborLoss)
+	}
+}
+
+// Одновременно строится не больше лимита укреплений, остальные ждут и оплачиваются при начале.
+func TestFortQueue(t *testing.T) {
+	w := newTestWorld(t)
+	sd := w.Sides[data.UA]
+	var pts []Pt
+	for i := range w.Owner {
+		if w.OwnerSide(i) == data.UA && w.m.Terrain[i] == 1 {
+			x, y := w.m.TileCenter(i%w.m.W, i/w.m.W)
+			pts = append(pts, Pt{x, y})
+			if len(pts) == w.cat.Rules.FortParallel+5 {
+				break
+			}
+		}
+	}
+	sd.Res[data.ResMoney], sd.Res[data.ResSteel] = 10000, 10000
+	money := sd.Res[data.ResMoney]
+	if e := w.Apply(Command{Side: data.UA, Kind: CmdFort, Pts: pts}); e != "" {
+		t.Fatal(e)
+	}
+	n := w.cat.Rules.FortParallel
+	if len(w.FortJobs) != n || len(w.FortQueue) != 5 {
+		t.Fatalf("строится %d, в очереди %d", len(w.FortJobs), len(w.FortQueue))
+	}
+	cost := data.ToRes(w.cat.Rules.FortCost)[data.ResMoney]
+	if got := money - sd.Res[data.ResMoney]; got != cost*float64(n) {
+		t.Fatalf("списано %v за %d строек", got, n)
+	}
+	w.forts(w.cat.Rules.FortHours)
+	if len(w.FortJobs) != 5 || len(w.FortQueue) != 0 {
+		t.Fatalf("очередь не пошла в работу: строится %d, в очереди %d", len(w.FortJobs), len(w.FortQueue))
+	}
+}
+
+// Техника чинится в тылу и на марше, но не развёрнутая у фронта; здание с пометкой чинится первым.
+func TestUnitRepairAndPriority(t *testing.T) {
+	w := newTestWorld(t)
+	u := firstUnit(w, "buk_ua")
+	ut := w.cat.UnitByID[u.Type]
+	f := w.FrontTiles(data.UA)[0]
+	u.X, u.Y = w.m.TileCenter(f%w.m.W, f/w.m.W)
+	u.HP = ut.HP / 2
+	w.unitRepairs(data.UA, 24)
+	if u.HP != ut.HP/2 || u.Repairing {
+		t.Fatalf("развёрнутый у фронта не должен чиниться: %v", u.HP)
+	}
+	u.State = UnitMoving
+	w.unitRepairs(data.UA, 24)
+	want := ut.HP * (0.5 + w.cat.Rules.UnitRepairPerDay)
+	if u.HP < want-0.01 || u.HP > want+0.01 {
+		t.Fatalf("прочность за сутки %v, ожидалось %v", u.HP, want)
+	}
+
+	var subs []*Building
+	for _, b := range w.buildingsByID() {
+		if b.Side == data.UA && b.Type == "substation" {
+			subs = append(subs, b)
+		}
+	}
+	w.cat.Rules.RepairCrewsSimple = 1
+	subs[0].HP, subs[1].HP = subs[0].MaxHP*0.9, subs[1].MaxHP*0.3
+	if e := w.Apply(Command{Side: data.UA, Kind: CmdRepairFirst, ID: subs[1].ID, Int: 1}); e != "" {
+		t.Fatal(e)
+	}
+	w.repairs(data.UA, 1)
+	if !subs[1].Repairing || subs[0].Repairing {
+		t.Fatal("помеченный объект должен чиниться первым")
+	}
+}
+
+// Агентура не повторяет известное: неизменные объекты не донесения, стройка и урон — донесения.
+func TestAgentsReportOnlyNews(t *testing.T) {
+	w := newWarWorld(t)
+	b := targetOf(w, data.RU, "substation")
+	c := w.Sides[data.UA].Known[b.ID]
+	if w.agentNews(c, b) {
+		t.Fatal("целый известный объект — не новость")
+	}
+	b.HP = b.MaxHP / 2
+	if !w.agentNews(c, b) {
+		t.Fatal("урон — новость")
+	}
+	w.observe(data.UA, b.ID, "agent", "агентура")
+	if w.agentNews(w.Sides[data.UA].Known[b.ID], b) {
+		t.Fatal("о том же уроне второй раз не докладывают")
+	}
+	if !w.agentNews(nil, b) {
+		t.Fatal("неизвестный объект — новость")
+	}
+}
+
+// Замаскированный объект поражается реже.
+func TestMaskedHitLessOften(t *testing.T) {
+	w := newWarWorld(t)
+	b := targetOf(w, data.RU, "substation")
+	m := w.cat.MunitionByID["atacms"]
+	hits := func() (n int) {
+		for k := 0; k < 400; k++ {
+			b.HP = b.MaxHP
+			w.impact(&Projectile{Side: data.UA, Munition: m.ID, X: b.X, Y: b.Y}, m)
+			if b.HP < b.MaxHP {
+				n++
+			}
+		}
+		return
+	}
+	open := hits()
+	b.Masked = true
+	masked := hits()
+	if r := float64(masked) / float64(open); r < 0.55 || r > 0.85 {
+		t.Fatalf("попаданий %d против %d", masked, open)
+	}
+}

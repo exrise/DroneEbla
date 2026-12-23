@@ -224,6 +224,8 @@ func (w *World) economy(dtH float64) {
 		def := w.cat.Sides[s]
 		var delta data.Res
 		before := sd.Res
+		// Мобилизованные постепенно замещаются на заводах: потеря рабочей силы тает.
+		sd.LaborLoss *= math.Exp(-dtH / (24 * r.LaborRecoveryDays))
 		sd.StorageCap = w.storageCaps(s)
 
 		// Доходы: база, города, экспорт.
@@ -687,6 +689,9 @@ func (w *World) repairs(s int, dtH float64) {
 		}
 	}
 	sort.Slice(list, func(a, c int) bool {
+		if list[a].Priority != list[c].Priority {
+			return list[a].Priority
+		}
 		fa, fc := list[a].frac(), list[c].frac()
 		if fa != fc {
 			return fa > fc
@@ -752,6 +757,37 @@ func (w *World) repairs(s int, dtH float64) {
 		}
 		b.Repairing = true
 	}
+	w.unitRepairs(s, dtH)
+}
+
+// unitRepairs — мобильная техника восстанавливается на марше и в тылу, дальше unit_repair_km от фронта.
+func (w *World) unitRepairs(s int, dtH float64) {
+	sd := w.Sides[s]
+	r := w.cat.Rules
+	full := data.ToRes(r.UnitRepairCost)
+	for _, u := range w.unitsByID() {
+		if u.Side != s {
+			continue
+		}
+		u.Repairing = false
+		ut := w.cat.UnitByID[u.Type]
+		if u.HP >= ut.HP-0.01 {
+			continue
+		}
+		if u.State != UnitMoving && u.State != UnitPacking && w.nearFront(s, u.X, u.Y, r.UnitRepairKm) {
+			continue
+		}
+		frac := math.Min(1-u.HP/ut.HP, r.UnitRepairPerDay*dtH/24)
+		var cost data.Res
+		cost.Add(full, frac)
+		if !sd.Res.Covers(cost, 1) {
+			continue
+		}
+		sd.Res.Add(cost, -1)
+		w.spend(s, SpendRepair, cost[data.ResMoney])
+		u.HP = math.Min(ut.HP, u.HP+ut.HP*frac)
+		u.Repairing = true
+	}
 }
 
 // repairCost — стоимость восстановления доли frac HP.
@@ -772,6 +808,41 @@ func (w *World) launchCap(b *Building) float64 {
 	return c * b.frac()
 }
 
+// startForts начинает стройки из очереди стороны, пока есть свободные места и ресурсы; деньги списываются здесь.
+func (w *World) startForts(s int) {
+	if len(w.FortQueue) == 0 {
+		return
+	}
+	sd := w.Sides[s]
+	r := w.cat.Rules
+	active := 0
+	for i := range w.FortJobs {
+		if w.OwnerSide(i) == s {
+			active++
+		}
+	}
+	cost := data.ToRes(r.FortCost)
+	keep := w.FortQueue[:0]
+	for _, o := range w.FortQueue {
+		if o.Side != s {
+			keep = append(keep, o)
+			continue
+		}
+		if w.OwnerSide(o.Tile) != s || w.Fort[o.Tile] >= 3 {
+			continue // тайл потерян или уже укреплён до максимума
+		}
+		if active >= r.FortParallel || !sd.Res.Covers(cost, 1) {
+			keep = append(keep, o)
+			continue
+		}
+		sd.Res.Add(cost, -1)
+		w.spend(s, SpendOther, cost[data.ResMoney])
+		w.FortJobs[o.Tile] = 0
+		active++
+	}
+	w.FortQueue = keep
+}
+
 // forts — постройка укреплений.
 func (w *World) forts(dtH float64) {
 	r := w.cat.Rules
@@ -785,6 +856,9 @@ func (w *World) forts(dtH float64) {
 			continue
 		}
 		w.FortJobs[i] = p
+	}
+	for s := 0; s < 2; s++ {
+		w.startForts(s)
 	}
 }
 

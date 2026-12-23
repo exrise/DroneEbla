@@ -412,6 +412,9 @@ type Mobilization struct {
 	CooldownH float64 `json:"cooldown_h"`
 	Limit     int     `json:"limit"`
 	Foreign   bool    `json:"foreign"` // наёмники: не расходуют мобилизационный резерв и не снижают выпуск
+	// Каждый набор дорожает на PriceStep, и эта надбавка сходит на нет за PriceCoolDays суток.
+	PriceStep     float64 `json:"price_step"`
+	PriceCoolDays float64 `json:"price_cool_days"`
 }
 
 // Satellite — спутник стороны.
@@ -569,7 +572,13 @@ type Rules struct {
 	PlacementKinds      []string           `json:"placement_kinds"`        // виды юнитов, которые игрок сам расставляет перед стартом
 	LowInterceptor      float64            `json:"low_interceptor"`        // запас ЗУР, при котором приходит предупреждение (не меньше 4 магазинов самого заряженного комплекса)
 	KeepStockBatch      int                `json:"keep_stock_batch"`       // размер партии автозаказа ЗУР
-	SellKeepMin         float64            `json:"sell_keep_min"`          // продажа излишков не трогает этот остаток ресурса
+	SellKeepFrac        float64            `json:"sell_keep_frac"`         // продажа излишков не трогает эту долю вместимости склада
+	FortParallel        int                `json:"fort_parallel"`          // сколько тайлов сторона укрепляет одновременно; остальные ждут в очереди
+	MaskAccuracy        float64            `json:"mask_accuracy"`          // во сколько раз падает вероятность попасть по замаскированному объекту
+	UnitRepairKm        float64            `json:"unit_repair_km"`         // развёрнутый юнит чинится только дальше этого расстояния от фронта
+	UnitRepairPerDay    float64            `json:"unit_repair_per_day"`    // доля прочности юнита, восстанавливаемая за сутки
+	UnitRepairCost      map[string]float64 `json:"unit_repair_cost"`       // стоимость восстановления полной прочности юнита
+	LaborRecoveryDays   float64            `json:"labor_recovery_days"`    // постоянная времени возврата рабочей силы после мобилизации, сутки
 	SellRate            map[string]float64 `json:"sell_rate"`              // курс продажи излишков: ключ ресурса → денег за единицу
 	Directions          []DirAnchor        `json:"directions"`             // опорные точки четырёх направлений фронта (Киев, Харьков, Донбасс, Крым)
 	BomberWarnMin       float64            `json:"bomber_warn_min"`        // предупреждение о взлёте стратегической авиации — не чаще раза за столько игровых минут

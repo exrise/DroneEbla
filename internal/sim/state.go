@@ -57,6 +57,7 @@ type Building struct {
 	Aircraft  map[string]float64
 	Repair    bool
 	Repairing bool // сейчас чинится бригадой
+	Priority  bool // чинить в первую очередь
 	Prewar    bool
 	Budget    float64 // накопленные пуски
 	Busy      int     // занятые каналы перехвата (аэродром)
@@ -84,6 +85,13 @@ type Unit struct {
 	FlashTill float64   // засветка после залпа
 	Placed    bool      // поставлен игроком на экране расстановки
 	Fire      int       // режим огня ПВО: 0 — по всем целям, 1 — без дронов и ложных целей, 2 — только баллистика
+	Repairing bool      // восстанавливается в тылу или на марше
+}
+
+// FortOrder — тайл в очереди на укрепление.
+type FortOrder struct {
+	Tile int
+	Side int
 }
 
 // Projectile — летящий боеприпас или БПЛА.
@@ -278,6 +286,7 @@ type Side struct {
 	AidDone        map[string]bool
 	MobUsed        map[string]int
 	MobReady       map[string]float64
+	MobCalls       map[string][]float64 // когда объявляли дорожающий набор: от этого зависит цена
 	PropReady      float64              // время, с которого доступна следующая кампания
 	MoraleHist     map[string][]float64 // время недавних успехов по видам (убывающая отдача)
 	CitySeen       map[int]int          // сколько раз сторона брала город
@@ -347,6 +356,7 @@ type World struct {
 	Owner         []uint8 // 0 никто, 1 РФ, 2 Украина
 	Fort          []uint8
 	FortJobs      map[int]float64
+	FortQueue     []FortOrder // тайлы, ждущие свободного места или ресурсов, в порядке приказов
 	Pressure      []float32
 	Sides         [2]*Side
 	Buildings     map[uint32]*Building

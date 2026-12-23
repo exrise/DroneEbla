@@ -101,6 +101,7 @@ type View struct {
 	AidDone     map[string]bool
 	MobUsed     map[string]int
 	MobReady    map[string]float64
+	MobCalls    map[string][]float64
 	PropReady   float64
 	RegionPower map[int]float64
 	// Оценка энергии противника по разведданным (только известные объекты).
@@ -141,8 +142,10 @@ type View struct {
 	Fog      []uint8 // 2 — видно сейчас, 1 — недавно, 0 — давно/никогда
 	Fort     []uint8 // только свои тайлы
 	FortJobs []int
-	Pressure []uint8 // давление: на своих тайлах — противника, на чужих — наше, 0..255
-	Captures []Capture
+	// FortQueue — свои тайлы, ждущие начала укрепления.
+	FortQueue []int
+	Pressure  []uint8 // давление: на своих тайлах — противника, на чужих — наше, 0..255
+	Captures  []Capture
 }
 
 // BuildView собирает представление для стороны s.
@@ -163,7 +166,7 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 		ResRate: sd.ResRate, ResFund: sd.ResFund, AgentFund: sd.AgentFund,
 		Effects: copyMap(sd.Effects), Deliveries: append([]Delivery{}, sd.Deliveries...),
 		ImportCount: copyInt(sd.ImportCount), AidDone: copyBool(sd.AidDone), AutoImport: copyBool(sd.AutoImport), KeepStock: copyBool(sd.KeepStock), LowInterceptor: w.lowThresholds(s),
-		MobUsed: copyInt(sd.MobUsed), MobReady: copyMap(sd.MobReady), PropReady: sd.PropReady,
+		MobUsed: copyInt(sd.MobUsed), MobReady: copyMap(sd.MobReady), MobCalls: copyCalls(sd.MobCalls), PropReady: sd.PropReady,
 		RegionPower: map[int]float64{},
 	}
 	for k, x := range sd.RegionPower {
@@ -255,6 +258,11 @@ func (w *World) BuildView(s int, eventsSince uint64) *View {
 			v.FortJobs = append(v.FortJobs, i)
 		}
 	}
+	for _, o := range w.FortQueue {
+		if o.Side == s && w.OwnerSide(o.Tile) == s {
+			v.FortQueue = append(v.FortQueue, o.Tile)
+		}
+	}
 	return v
 }
 
@@ -307,6 +315,14 @@ func copyMap(m map[string]float64) map[string]float64 {
 	o := make(map[string]float64, len(m))
 	for k, v := range m {
 		o[k] = v
+	}
+	return o
+}
+
+func copyCalls(m map[string][]float64) map[string][]float64 {
+	o := make(map[string][]float64, len(m))
+	for k, v := range m {
+		o[k] = append([]float64(nil), v...)
 	}
 	return o
 }

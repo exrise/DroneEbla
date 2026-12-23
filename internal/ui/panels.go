@@ -250,6 +250,10 @@ func (g *Game) tabFront(x, y, w int) int {
 	for _, mb := range g.cat.Sides[v.Side].Mobilization {
 		reason := g.mobReady(mb)
 		lbl := mb.Name
+		price := sim.MobPrice(mb, v.MobCalls[mb.ID], v.Time)
+		if price > 0 {
+			lbl += " — " + g.money(price)
+		}
 		if u.ButtonState(x, y, w, 26, lbl, false, reason == "") {
 			g.send(sim.Command{Kind: sim.CmdMobilize, Item: mb.ID})
 		}
@@ -258,7 +262,10 @@ func (g *Game) tabFront(x, y, w int) int {
 			tip = fmt.Sprintf("+%.0f тыс. наёмников на фронт (распределяются по направлениям). Мобилизационный резерв, мораль и выпуск заводов не затрагиваются; платите деньгами. Можно нанять до %d раз.", mb.Men, mb.Limit)
 		}
 		if mb.Money > 0 {
-			tip += " Стоимость " + g.money(mb.Money) + "."
+			tip += " Стоимость " + g.money(price) + "."
+		}
+		if mb.PriceStep > 0 {
+			tip += fmt.Sprintf(" Каждый набор дорожает на %.0f%% (базовая цена %s), надбавка сходит на нет за %.0f суток.", mb.PriceStep*100, g.money(mb.Money), mb.PriceCoolDays)
 		}
 		if reason != "" {
 			tip += "\n" + reason
@@ -275,11 +282,21 @@ func (g *Game) tabFront(x, y, w int) int {
 	}
 	y += 8
 	y = g.header("Укрепления", x, y)
-	y = g.para(fmt.Sprintf("Каждый уровень даёт +%.0f%% к обороне тайла (до 3 уровней). Стоимость тайла: %s, %.0f ч.", g.cat.Rules.FortPerLevel*100, resText(g.view.Side, data.ToRes(g.cat.Rules.FortCost)), g.cat.Rules.FortHours), x, y, w, colDim)
+	y = g.para(fmt.Sprintf("Каждый уровень даёт +%.0f%% к обороне тайла (до 3 уровней). Стоимость тайла: %s, %.0f ч. Одновременно строится до %d тайлов, остальные ждут в очереди; деньги списываются при начале стройки.", g.cat.Rules.FortPerLevel*100, resText(g.view.Side, data.ToRes(g.cat.Rules.FortCost)), g.cat.Rules.FortHours, g.cat.Rules.FortParallel), x, y, w, colDim)
 	if u.ButtonState(x, y, w, 26, "Рисовать укрепления на карте", g.mode == modeFort, true) {
 		g.mode = modeFort
 	}
-	return y + 34
+	y += 30
+	if n := len(v.FortJobs) + len(v.FortQueue); n > 0 {
+		y = g.label(fmt.Sprintf("Строится %d, в очереди %d", len(v.FortJobs), len(v.FortQueue)), x, y, colDim)
+	}
+	if len(v.FortQueue) > 0 {
+		if u.ButtonState(x, y, w, 26, "Очистить очередь укреплений", false, true) {
+			g.send(sim.Command{Kind: sim.CmdFortClear})
+		}
+		y += 30
+	}
+	return y + 4
 }
 
 func (g *Game) dirAt(x, y float64) int {
@@ -301,7 +318,7 @@ func (g *Game) mobReady(mb data.Mobilization) string {
 	if !mb.Foreign && v.People < mb.Men {
 		return "Исчерпан резерв"
 	}
-	if v.Res[data.ResMoney] < mb.Money {
+	if v.Res[data.ResMoney] < sim.MobPrice(mb, v.MobCalls[mb.ID], v.Time) {
 		return "Не хватает денег"
 	}
 	return ""
@@ -877,7 +894,7 @@ func (g *Game) tabImport(x, y, w int) int {
 	}
 	y += 6
 	y = g.header("Продажа излишков", x, y)
-	y = g.para(fmt.Sprintf("Переполнение складов продаётся само. Топливо и сталь можно продать и вручную по невыгодному курсу; остаток %.0f не трогается.", g.cat.Rules.SellKeepMin), x, y, w, colDim)
+	y = g.para(fmt.Sprintf("Переполнение складов продаётся само. Топливо и сталь можно продать и вручную по невыгодному курсу; %.0f%% вместимости склада не трогается.", g.cat.Rules.SellKeepFrac*100), x, y, w, colDim)
 	for _, k := range []string{"fuel", "steel"} {
 		rate := g.cat.Rules.SellRate[k]
 		idx := 0
@@ -887,7 +904,7 @@ func (g *Game) tabImport(x, y, w int) int {
 			}
 		}
 		have := v.Res[idx]
-		room := math.Max(0, have-g.cat.Rules.SellKeepMin)
+		room := sim.SellRoom(g.cat.Rules, have, v.StorageCap[k])
 		drawText(u.screen, fitText(fmt.Sprintf("%s: %.0f (можно продать %.0f по %s за ед.)", data.ResNames[idx], have, room, g.money(rate)), 13, float64(w)), float64(x), float64(y), 13, colText, 0)
 		y += 20
 		bx := x

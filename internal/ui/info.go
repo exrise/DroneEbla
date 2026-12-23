@@ -277,7 +277,16 @@ func (g *Game) buildingInfo(b *sim.Building, x, y, w int) {
 	if u.ButtonState(x+bw+8, y, bw, 24, "Маскировать", b.Masked, !b.Masked) {
 		g.send(sim.Command{Kind: sim.CmdMask, ID: b.ID})
 	}
-	u.Tooltip(x+bw+8, y, bw, 24, "Скрывает объект от оптической разведки (спутники, дроны). Радарные спутники видят. Стоимость: "+resText(g.view.Side, data.ToRes(g.cat.Rules.MaskCost)))
+	u.Tooltip(x+bw+8, y, bw, 24, "Скрывает объект от оптической разведки (спутники, дроны). Радарные спутники видят. Даже если место известно, попасть труднее (точность ×"+fmt.Sprintf("%.1f", g.cat.Rules.MaskAccuracy)+"). Стоимость: "+resText(g.view.Side, data.ToRes(g.cat.Rules.MaskCost)))
+	y += 30
+	if u.ButtonState(x, y, w, 24, "Чинить в первую очередь", b.Priority, true) {
+		r := 1
+		if b.Priority {
+			r = 0
+		}
+		g.send(sim.Command{Kind: sim.CmdRepairFirst, ID: b.ID, Int: r})
+	}
+	u.Tooltip(x, y, w, 24, "Бригады идут на этот объект раньше остальных. Повторное нажатие снимает пометку.")
 	y += 30
 	if len(bt.Launch) > 0 {
 		g.launchButtons(b.ID, x, y, w, fmt.Sprintf("Пусков доступно: %.0f", math.Floor(b.Budget)))
@@ -296,7 +305,14 @@ func (g *Game) unitInfo(un *sim.Unit, x, y, w int) {
 	if un.State == sim.UnitPacking || un.State == sim.UnitDeploying {
 		y = g.kv("Осталось", fmtMin(un.Timer), x, y, w, colText)
 	}
-	y = g.kv("Прочность", fmt.Sprintf("%.0f%%", un.HP/ut.HP*100), x, y, w, colorForFrac(un.HP/ut.HP))
+	hp := fmt.Sprintf("%.0f%%", un.HP/ut.HP*100)
+	if un.Repairing {
+		hp += " (восстанавливается)"
+	}
+	y = g.kv("Прочность", hp, x, y, w, colorForFrac(un.HP/ut.HP))
+	if un.HP < ut.HP && !un.Repairing {
+		y = g.para(fmt.Sprintf("Восстанавливается на марше или дальше %.0f км от фронта: +%.0f%% в сутки за сталь и электронику.", g.cat.Rules.UnitRepairKm, g.cat.Rules.UnitRepairPerDay*100), x, y, w, colDim)
+	}
 	switch ut.Kind {
 	case "ad":
 		y = g.kv("Дальность / РЛС", fmt.Sprintf("%.0f / %.0f км", ut.RangeKm, ut.RadarKm), x, y, w, colText)

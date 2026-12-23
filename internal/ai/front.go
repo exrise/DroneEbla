@@ -70,6 +70,7 @@ func (a *AI) front(w *sim.World, v *sim.View) {
 			i := hot[k].i
 			pts = append(pts, sim.Pt{X: (float64(i%m.W) + 0.5) * m.TileKm, Y: (float64(i/m.W) + 0.5) * m.TileKm})
 		}
+		a.cmd(w, sim.Command{Kind: sim.CmdFortClear})
 		a.cmd(w, sim.Command{Kind: sim.CmdFort, Pts: pts})
 	}
 }
@@ -200,6 +201,8 @@ func (a *AI) frontSmart(w *sim.World, v *sim.View) {
 		sort.Ints(ids)
 		key := fmt.Sprint(ids)
 		if (key != a.lastFort && now-a.lastFortAt >= 60) || now-a.lastFortAt >= 120 {
+			// Очередь прошлого набора снимается: важны только те тайлы, что давят сейчас.
+			a.cmd(w, sim.Command{Kind: sim.CmdFortClear})
 			a.cmd(w, sim.Command{Kind: sim.CmdFort, Pts: pts})
 			a.lastFort, a.lastFortAt = key, now
 		}

@@ -95,7 +95,28 @@ func Load(override string) (*Catalog, error) {
 		r.PlacementKinds = []string{"ad", "radar", "reb", "rtr", "launcher"}
 	}
 	if r.LowInterceptor <= 0 {
-		r.LowInterceptor, r.KeepStockBatch, r.SellKeepMin = 20, 20, 1000
+		r.LowInterceptor, r.KeepStockBatch = 20, 20
+	}
+	if r.SellKeepFrac <= 0 {
+		r.SellKeepFrac = 0.3
+	}
+	if r.FortParallel <= 0 {
+		r.FortParallel = 10
+	}
+	if r.MaskAccuracy <= 0 {
+		r.MaskAccuracy = 0.7
+	}
+	if r.UnitRepairKm <= 0 {
+		r.UnitRepairKm = 100
+	}
+	if r.UnitRepairPerDay <= 0 {
+		r.UnitRepairPerDay = 0.1
+	}
+	if r.UnitRepairCost == nil {
+		r.UnitRepairCost = map[string]float64{"steel": 6, "electronics": 6}
+	}
+	if r.LaborRecoveryDays <= 0 {
+		r.LaborRecoveryDays = 12
 	}
 	if len(r.SellRate) == 0 {
 		r.SellRate = map[string]float64{"fuel": 0.04, "steel": 0.06, "ammo": 0.07, "electronics": 0.4}

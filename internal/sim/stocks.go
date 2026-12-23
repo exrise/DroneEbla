@@ -85,7 +85,12 @@ func (w *World) restockHint(s int, id string) string {
 	return "Производства нет: ждите помощи партнёров"
 }
 
-// sell продаёт излишки топлива или стали за деньги (невыгодный курс); не трогает остаток rules.sell_keep_min.
+// SellRoom — сколько ресурса можно продать вручную: всё сверх неприкосновенной доли вместимости склада.
+func SellRoom(r data.Rules, have, capacity float64) float64 {
+	return math.Max(0, math.Floor(have-r.SellKeepFrac*capacity))
+}
+
+// sell продаёт излишки топлива или стали за деньги (невыгодный курс); не трогает долю склада rules.sell_keep_frac.
 // count: 0 — всё сверх остатка.
 func (w *World) sell(s int, item string, count int) string {
 	sd := w.Sides[s]
@@ -101,9 +106,10 @@ func (w *World) sell(s int, item string, count int) string {
 	if idx < 0 || !ok {
 		return "Этот ресурс продавать нельзя"
 	}
-	room := sd.Res[idx] - r.SellKeepMin
+	capacity := w.storageCaps(s)[key]
+	room := SellRoom(r, sd.Res[idx], capacity)
 	if room < 1 {
-		return fmt.Sprintf("Продать нечего: остаток ниже %.0f", r.SellKeepMin)
+		return fmt.Sprintf("Продать нечего: остаток ниже %.0f", r.SellKeepFrac*capacity)
 	}
 	n := room
 	if count > 0 {

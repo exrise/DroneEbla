@@ -137,21 +137,26 @@ func TestNewMissions(t *testing.T) {
 		t.Fatal("одна цель долетела, налёт не отбит")
 	}
 
-	// Вернуть город: сначала нужно его потерять.
-	ci := -1
-	for i, c := range w.m.Cities {
-		if c.Name == "Харьков" {
-			ci = i
+	// Вернуть город: засчитываются только города, бывшие у России на начало войны.
+	city := func(name string) int {
+		for i, c := range w.m.Cities {
+			if c.Name == name {
+				return i
+			}
 		}
+		t.Fatal("нет города", name)
+		return -1
 	}
-	w.missionCityTaken(data.UA, ci)
-	if ua.AidDone["mis_recapture_kharkiv"] {
-		t.Fatal("город не терялся, а задание выполнено")
+	w.missionCityTaken(data.UA, city("Харьков"))
+	if ua.AidDone["mis_recapture_any"] {
+		t.Fatal("отбитый Харьков не был российским на старте, а задание выполнено")
 	}
-	w.Sides[data.RU].CitySeen[ci] = 1
-	w.missionCityTaken(data.UA, ci)
-	if !ua.AidDone["mis_recapture_kharkiv"] {
-		t.Fatal("возвращение города не засчитано")
+	w.missionCityTaken(data.UA, city("Донецк"))
+	if !ua.AidDone["mis_recapture_donetsk"] || !ua.AidDone["mis_recapture_any"] {
+		t.Fatal("взятие Донецка не засчитано")
+	}
+	if ua.AidDone["mis_recapture_luhansk"] {
+		t.Fatal("Луганск не брали, а задание выполнено")
 	}
 
 	// Защита: тяжёлый урон по подстанции проваливает задание, по таймеру без потерь — выполняет.
@@ -272,9 +277,13 @@ func TestMissionsFeasible(t *testing.T) {
 			if n < missionCount(m) {
 				t.Errorf("%s: в области %d целей, нужно %d", a.ID, n, missionCount(m))
 			}
-		case "hold", "recapture":
+		case "hold":
 			if m.Target != "" && w.cityOwner(m.Target) != data.UA {
 				t.Errorf("%s: город «%s» не у Украины на старте", a.ID, m.Target)
+			}
+		case "recapture":
+			if m.Target != "" && w.cityOwner(m.Target) != data.RU {
+				t.Errorf("%s: город «%s» не у России на старте", a.ID, m.Target)
 			}
 		case "shoot_down":
 			found := false

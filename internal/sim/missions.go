@@ -276,13 +276,17 @@ func (w *World) waveTick(s int) {
 	}
 }
 
-// missionCityTaken вызывается, когда сторона s взяла город ci: возвращение потерянного города засчитывается заданиям «вернуть город».
+// startSide — кому принадлежал тайл на начало войны (-1 — никому).
+func (w *World) startSide(i int) int { return int(w.m.Initial[i]) - 1 }
+
+// missionCityTaken вызывается, когда сторона s взяла город ci: заданиям «вернуть город» засчитываются
+// только города, бывшие у противника на начало войны.
 func (w *World) missionCityTaken(s, ci int) {
-	if w.Sides[1-s].CitySeen[ci] == 0 {
-		return // город не терялся
-	}
 	sd := w.Sides[s]
 	c := w.m.Cities[ci]
+	if i := w.tileOf(c.X, c.Y); i < 0 || w.startSide(i) != 1-s {
+		return
+	}
 	for _, a := range w.cat.Sides[s].Aid {
 		t := a.Mission
 		if t == nil || t.Kind != "recapture" || sd.AidDone[a.ID] {
